@@ -17,6 +17,12 @@ function normalizeEmail(email) {
  * Returns an existing user document, or creates one on first login.
  * New users default to roles: [Roles.CUSTOMER].
  *
+ * `options` ({ roles, storeId, name }) applies only to a NEWLY created
+ * document; an existing account is returned untouched. It exists so the
+ * invite-gated staff signup can create the account as staff instead of
+ * creating a customer and promoting it. This function authorises nothing —
+ * only pass a role the caller has already authorised.
+ *
  * Lookup is by firebase_uid — that is the identity key, and it is the only
  * field with a unique index today.
  *
@@ -37,7 +43,7 @@ function normalizeEmail(email) {
  * problem into a support ticket, which is the correct trade for something this
  * rare.
  */
-async function getOrCreateUser({ uid, phone, email }) {
+async function getOrCreateUser({ uid, phone, email }, options = {}) {
   let user = await User.findOne({ firebase_uid: uid });
   if (user) return user;
 
@@ -75,7 +81,9 @@ async function getOrCreateUser({ uid, phone, email }) {
     firebase_uid: uid,
     phone,
     email: normalizedEmail,
-    roles: [Roles.CUSTOMER],
+    roles: options.roles ?? [Roles.CUSTOMER],
+    ...(options.storeId ? { storeId: options.storeId } : {}),
+    ...(options.name ? { name: options.name } : {}),
   });
   await user.save();
   return user;

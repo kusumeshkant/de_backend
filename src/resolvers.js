@@ -2,7 +2,7 @@
 const { Roles, AppId, RoleHint, RoleGroups } = require('./constants/roles');
 const { PLAN_LIMITS } = require('./constants/feature_keys');
 const { getOrCreateUser, getProfile, updateProfile, updateFcmToken, getAllStaff, getStaffPaginated, updateUserRole, upgradeToAdmin, getUserByEmail, ensureCustomerRole } = require('./services/userService');
-const { inviteStaff, bulkInviteStaff, validateInviteToken, acceptInvite, getStoreStaff, removeStaff, getPendingInvites, cancelInvite } = require('./services/inviteService');
+const { inviteStaff, bulkInviteStaff, validateInviteToken, acceptInvite, registerStaffWithInvite, getStoreStaff, removeStaff, getPendingInvites, cancelInvite } = require('./services/inviteService');
 const { sendOrderConfirmation, sendOrderStatusUpdate, sendNewOrderToStaff, sendPermissionRequestNotification, sendPermissionStatusNotification } = require('./services/notificationService_cf');
 const { getProductByBarcode, getStoreProducts, getProductsPaginated, createProduct, updateProduct, deleteProduct, bulkUpsertProducts, getUploadLogs } = require('./services/productService');
 const { getStores, getStoreById, getStoreByCode, getNearbyStores, createStore, updateStore, deleteStore, getStoresPaginated } = require('./services/storeService');
@@ -367,10 +367,11 @@ const resolvers = {
       }
     },
 
+    // Store name + expiry only, and only to the invited, verified email.
     validateInviteToken: async (_, { token }, context) => {
       requireAuth(context);
       try {
-        return await validateInviteToken(token);
+        return await validateInviteToken({ token, identity: context.user });
       } catch (error) {
         logger.error(`validateInviteToken error: ${error.message}`);
         throw error;
@@ -871,9 +872,22 @@ const resolvers = {
     acceptInvite: async (_, { token }, context) => {
       requireAuth(context);
       try {
-        return await acceptInvite({ token, uid: context.user.uid });
+        return await acceptInvite({ token, identity: context.user });
       } catch (error) {
         logger.error(`acceptInvite error: ${error.message}`);
+        throw error;
+      }
+    },
+
+    // dq_staff Register screen: creates the account as staff (never as a
+    // customer). No role guard: the caller has no role yet. The invite, bound
+    // to the caller's verified email, is the authorisation.
+    registerStaffWithInvite: async (_, { token, name }, context) => {
+      requireAuth(context);
+      try {
+        return await registerStaffWithInvite({ token, name, identity: context.user });
+      } catch (error) {
+        logger.error(`registerStaffWithInvite error: ${error.message}`);
         throw error;
       }
     },

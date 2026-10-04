@@ -200,6 +200,13 @@ const typeDefs = `#graphql
     used: Boolean!
   }
 
+  # What an invitee may learn from their own code — never the code holder's
+  # email, the store id, or whether someone else's code exists.
+  type InvitePreview {
+    storeName: String
+    expiresAt: String!
+  }
+
   input StaffInviteInput {
     email: String!
     name: String!
@@ -267,8 +274,9 @@ const typeDefs = `#graphql
     # Admin: pending (unused, non-expired) invites for a store (requires Firebase auth)
     pendingInvites(storeId: ID!): [StaffInvite!]!
 
-    # dq_staff: validate an invite code before accepting (requires Firebase auth)
-    validateInviteToken(token: String!): StaffInvite!
+    # dq_staff: preview an invite before accepting — only for the invited,
+    # verified email (requires Firebase auth)
+    validateInviteToken(token: String!): InvitePreview!
 
     # Admin: look up any user by email — used to find and promote a newly registered staff (requires Firebase auth)
     userByEmail(email: String!): User
@@ -529,8 +537,13 @@ const typeDefs = `#graphql
     # Admin: remove staff from store — resets role to customer (requires Firebase auth)
     removeStaff(userId: ID!): Boolean!
 
-    # dq_staff: accept an invite code — links staff to store (requires Firebase auth)
+    # dq_staff: accept an invite code — links an existing account to the store.
+    # Requires a verified email matching the invite (requires Firebase auth)
     acceptInvite(token: String!): User!
+
+    # dq_staff Register screen: creates the account as staff of the inviting
+    # store. Requires a verified email matching the invite (requires Firebase auth)
+    registerStaffWithInvite(token: String!, name: String): User!
 
     # Subscription: cancel current subscription (requires admin auth)
     cancelSubscription(storeId: ID!, cancelReason: String): StoreSubscription!

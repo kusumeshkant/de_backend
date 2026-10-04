@@ -70,7 +70,7 @@ const FIREBASE_ERROR_TYPE = {
  * within one request cycle instead of waiting up to 1 hour for expiry.
  *
  * @param {import('express').Request} req
- * @returns {Promise<{uid: string, email: string|null, phone: string|null}|null>}
+ * @returns {Promise<{uid: string, email: string|null, emailVerified: boolean, phone: string|null}|null>}
  */
 async function verifyToken(req) {
   if (_firebaseInitFailed) {
@@ -95,6 +95,9 @@ async function verifyToken(req) {
     return {
       uid:   decoded.uid,
       email: decoded.email         || null,
+      // Firebase sets this claim once the address owner clicks the
+      // verification link; the client must refresh its ID token to carry it.
+      emailVerified: decoded.email_verified === true,
       phone: decoded.phone_number  || null,
     };
 

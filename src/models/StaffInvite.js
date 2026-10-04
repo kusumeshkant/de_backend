@@ -9,6 +9,7 @@ const staffInviteSchema = new mongoose.Schema({
   expiresAt: { type: Date, required: true },
   used:      { type: Boolean, default: false },
   usedAt:    { type: Date },
+  usedBy:    { type: String },  // firebase_uid of the account that redeemed it
   createdAt: { type: Date, default: Date.now },
 });
 
