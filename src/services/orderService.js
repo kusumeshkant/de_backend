@@ -24,10 +24,18 @@ async function findOrderForPayment(razorpayOrderId, userId) {
   return Order.findOne({ razorpayOrderId, user: userId });
 }
 
+// PendingPayment statuses from which an Order may still be built. Records
+// created before A3 have no status field; null matches them. 'failed' stays
+// claimable: a later attempt on the same Razorpay order can still succeed.
+const CLAIMABLE_STATUSES = ['pending', 'failed', 'captured', null];
+
+// A 'consumed' record with no Order this long after the claim means the writer
+// died mid-way; the webhook / reconcile path may take it over (WP-05).
+const STALE_CLAIM_MS = 2 * 60 * 1000;
+
 // The caller's unconsumed PendingPayment for this Razorpay order, or null.
-// Records created before A3 have no status field; $in: [..., null] matches them.
 async function getPendingForUser(razorpayOrderId, userId) {
-  return PendingPayment.findOne({ razorpayOrderId, userId, status: { $in: ['pending', null] } });
+  return PendingPayment.findOne({ razorpayOrderId, userId, status: { $in: CLAIMABLE_STATUSES } });
 }
 
 // Line items and totals for the order, taken ONLY from the PendingPayment.
@@ -57,7 +65,7 @@ function _orderValuesFrom(pending) {
  */
 async function createOrder({ userId, razorpayOrderId, razorpayPaymentId, razorpaySignature }) {
   const pending = await PendingPayment.findOneAndUpdate(
-    { razorpayOrderId, userId, status: { $in: ['pending', null] } },
+    { razorpayOrderId, userId, status: { $in: CLAIMABLE_STATUSES } },
     {
       $set: { status: 'consumed', razorpayPaymentId, consumedAt: new Date() },
       $unset: { expiresAt: 1 }, // keep the consumed record for audit (TTL skips it)
@@ -81,6 +89,19 @@ async function createOrder({ userId, razorpayOrderId, razorpayPaymentId, razorpa
     throw paymentError('Payment session not found or expired. Please restart checkout.', 'PAYMENT_SESSION_NOT_FOUND');
   }
 
+  const { order } = await _buildOrderFromPending(pending, { userId, razorpayOrderId, razorpayPaymentId, razorpaySignature });
+  return order;
+}
+
+/**
+ * Writes the Order for a PendingPayment the caller has already claimed
+ * (status set to 'consumed'), decrements stock and notifies staff.
+ * Shared by the client callback (createOrder) and the webhook / reconcile path
+ * (createOrderFromCapturedPayment), so both build the same order.
+ * @returns {Promise<{order, created: boolean}>} created = false when the unique
+ *          razorpayOrderId index showed the order already existed.
+ */
+async function _buildOrderFromPending(pending, { userId, razorpayOrderId, razorpayPaymentId, razorpaySignature = null }) {
   const storeId = pending.storeId;
   const { items, total, tax, discountAmount, grandTotal } = _orderValuesFrom(pending);
 
@@ -106,7 +127,7 @@ async function createOrder({ userId, razorpayOrderId, razorpayPaymentId, razorpa
     // Unique-index backstop: an order for this Razorpay order already exists.
     if (err?.code === 11000) {
       const existing = await findOrderForPayment(razorpayOrderId, userId);
-      if (existing) return existing;
+      if (existing) return { order: existing, created: false };
     }
     throw err;
   }
@@ -158,7 +179,83 @@ async function createOrder({ userId, razorpayOrderId, razorpayPaymentId, razorpa
     grandTotal,
   }).catch(() => {});
 
-  return order;
+  return { order, created: true };
+}
+
+/**
+ * Webhook / reconcile path (07 §2.2–2.3, POS-PAY-012, POS-PAY-014): Razorpay says
+ * the payment for `razorpayOrderId` is captured; make sure its Order exists.
+ *
+ * Idempotent with the client callback (createOrder) and with itself: whichever
+ * path claims the PendingPayment first builds the order; every other call finds
+ * the order and returns 'order_exists'. No signature here: the caller has
+ * verified the webhook signature or read the payment from the Razorpay API.
+ *
+ * @param {{razorpayOrderId: string, razorpayPaymentId: string, amountPaise?: number, now?: Date}} args
+ * @returns {Promise<{outcome: 'order_created'|'order_exists'|'no_pending_payment'|'amount_mismatch',
+ *                    order: Object|null, pending?: Object, expectedPaise?: number}>}
+ * @throws ORDER_IN_PROGRESS when another writer claimed it under STALE_CLAIM_MS ago (retry later)
+ */
+async function createOrderFromCapturedPayment({ razorpayOrderId, razorpayPaymentId, amountPaise = null, now = new Date() }) {
+  const existing = await Order.findOne({ razorpayOrderId });
+  if (existing) return { outcome: 'order_exists', order: existing };
+
+  const record = await PendingPayment.findOne({ razorpayOrderId });
+  // Not a scan-and-go payment (e.g. a subscription), or the record is gone.
+  if (!record) return { outcome: 'no_pending_payment', order: null };
+
+  // The amount Razorpay captured must be the amount the server priced.
+  const expectedPaise = typeof record.amountPaise === 'number'
+    ? record.amountPaise : Math.round(record.serverTotal * 100);
+  if (amountPaise !== null && amountPaise !== expectedPaise) {
+    return { outcome: 'amount_mismatch', order: null, expectedPaise };
+  }
+
+  // 1. Record the capture: never let the TTL index delete a paid record.
+  await PendingPayment.updateOne(
+    { razorpayOrderId, status: { $in: ['pending', 'failed', null] } },
+    { $set: { status: 'captured', razorpayPaymentId, capturedAt: now }, $unset: { expiresAt: 1 } },
+  );
+
+  // 2. Claim it (or take over a claim whose writer died).
+  const pending = await PendingPayment.findOneAndUpdate(
+    {
+      razorpayOrderId,
+      $or: [
+        { status: { $in: CLAIMABLE_STATUSES } },
+        { status: 'consumed', consumedAt: { $lt: new Date(now.getTime() - STALE_CLAIM_MS) } },
+      ],
+    },
+    { $set: { status: 'consumed', razorpayPaymentId, consumedAt: now }, $unset: { expiresAt: 1 } },
+    { new: true },
+  );
+  if (!pending) {
+    const raced = await Order.findOne({ razorpayOrderId });
+    if (raced) return { outcome: 'order_exists', order: raced };
+    throw paymentError('Another request is writing this order.', 'ORDER_IN_PROGRESS');
+  }
+
+  const { order, created } = await _buildOrderFromPending(pending, {
+    userId: pending.userId, razorpayOrderId, razorpayPaymentId,
+  });
+  return { outcome: created ? 'order_created' : 'order_exists', order, pending };
+}
+
+/**
+ * payment.failed webhook: mark the PendingPayment failed and keep it for audit
+ * (expiresAt unset). A later successful attempt on the same Razorpay order can
+ * still create the order (failed stays claimable).
+ * @returns {Promise<boolean>} true when a record was marked
+ */
+async function markPaymentFailed({ razorpayOrderId, razorpayPaymentId = null, reason = null, now = new Date() }) {
+  const res = await PendingPayment.updateOne(
+    { razorpayOrderId, status: { $in: ['pending', 'failed', null] } },
+    {
+      $set: { status: 'failed', failedAt: now, lastFailedPaymentId: razorpayPaymentId, lastPaymentError: reason },
+      $unset: { expiresAt: 1 },
+    },
+  );
+  return (res?.modifiedCount ?? res?.nModified ?? 0) > 0;
 }
 
 async function getMyOrders(userId) {
@@ -1025,6 +1122,10 @@ module.exports = {
   REVENUE_FILTER,
   isRevenue,
   createOrder,
+  createOrderFromCapturedPayment,
+  markPaymentFailed,
+  CLAIMABLE_STATUSES,
+  STALE_CLAIM_MS,
   findOrderForPayment,
   getPendingForUser,
   getMyOrders,

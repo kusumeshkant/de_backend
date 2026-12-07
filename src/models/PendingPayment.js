@@ -2,6 +2,15 @@ const mongoose = require('mongoose');
 
 // The server's record of what a Razorpay order is for. createOrder builds the
 // Order ONLY from this record — never from client arguments (A3).
+//
+// Status (02 §1.6, 07 §2.2):
+//   pending  → Razorpay order created, nothing paid yet (TTL deletes it after 30 min)
+//   failed   → a payment attempt failed (payment.failed webhook); a later attempt
+//              on the same Razorpay order may still succeed
+//   captured → Razorpay captured the money (webhook); the order is being built
+//   consumed → the Order exists (or is being written), exactly once
+// Every status except pending has expiresAt unset, so the TTL index never
+// deletes a record that money touched (POS-PAY-014).
 const pendingPaymentSchema = new mongoose.Schema({
   razorpayOrderId: { type: String, required: true, unique: true, index: true },
   userId:          { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
@@ -16,15 +25,18 @@ const pendingPaymentSchema = new mongoose.Schema({
   serverTotal:     { type: Number, required: true }, // grand total actually charged
   amountPaise:     { type: Number },
   discountCode:    { type: String, default: null },
-  // pending → consumed exactly once, atomically, by createOrder.
-  status:          { type: String, enum: ['pending', 'consumed'], default: 'pending' },
+  status:          { type: String, enum: ['pending', 'failed', 'captured', 'consumed'], default: 'pending' },
   razorpayPaymentId: { type: String, default: null },
+  capturedAt:      { type: Date, default: null },
   consumedAt:      { type: Date, default: null },
+  failedAt:        { type: Date, default: null },
+  lastFailedPaymentId: { type: String, default: null },
+  lastPaymentError:    { type: String, default: null },
   expiresAt:       { type: Date, default: () => new Date(Date.now() + 30 * 60 * 1000) },
 }, { timestamps: true });
 
-// Auto-delete abandoned pending payments after 30 minutes. createOrder unsets
-// expiresAt when it consumes a record, so consumed records are kept for audit.
+// Auto-delete abandoned pending payments after 30 minutes. Every transition out
+// of 'pending' unsets expiresAt, so paid / failed records are kept for audit.
 pendingPaymentSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 
 module.exports = mongoose.model('PendingPayment', pendingPaymentSchema);

@@ -88,3 +88,49 @@ services:
         sync: false
       - key: SUBSCRIPTION_ENABLED
         value: "true"
+
+  # ── Cron: payment reconciliation (WP-05, T1-BACKEND) ────────────────────────
+  # Every 15 min: retry unprocessed Razorpay webhook events, then make sure every
+  # scan-and-go payment Razorpay captured in the last 24 h has its Order
+  # (src/jobs/reconcilePayments.js). Same image as the web services.
+  - type: cron
+    name: dq-reconcile-payments-prod
+    runtime: docker
+    region: singapore
+    plan: starter
+    branch: main
+    autoDeploy: false
+    schedule: "*/15 * * * *"
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    dockerCommand: node src/jobs/reconcilePayments.js
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: MONGO_URI            # dq_production
+        sync: false
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+
+  - type: cron
+    name: dq-reconcile-payments-uat
+    runtime: docker
+    region: singapore
+    plan: starter
+    branch: develop
+    autoDeploy: true
+    schedule: "*/15 * * * *"
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    dockerCommand: node src/jobs/reconcilePayments.js
+    envVars:
+      - key: NODE_ENV
+        value: staging
+      - key: MONGO_URI            # dq_uat, never dq_production
+        sync: false
+      - key: RAZORPAY_KEY_ID      # test-mode keys only
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false

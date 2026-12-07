@@ -18,6 +18,7 @@ const resolvers = require('./resolvers');
 const { verifyToken } = require('./middleware/auth');
 const logger = require('./utils/logger');
 const validateSchema = require('./utils/validate_schema');
+const { createRazorpayWebhookRouter } = require('./routes/razorpayWebhook');
 
 if (process.env.NODE_ENV !== 'production') validateSchema();
 
@@ -88,6 +89,12 @@ const startServer = async () => {
       timestamp: new Date().toISOString(),
     });
   });
+
+  // Razorpay webhooks (WP-05). Mounted BEFORE /graphql with its own raw-body
+  // parser: the signature is an HMAC of the exact bytes, so the body must not
+  // be JSON-parsed first. No CORS (server-to-server) and no IP rate limit
+  // (Razorpay sends bursts from a few IPs); unsigned calls are rejected with 400.
+  app.use('/webhooks/razorpay', createRazorpayWebhookRouter());
 
   // Rate limiting — 200 requests per 15 minutes per IP
   const limiter = rateLimit({
@@ -185,6 +192,7 @@ const startServer = async () => {
     .then(() => {
       logger.info('Connected to MongoDB');
       _startSubscriptionExpirySweep();
+      _startWebhookRetryLoop();
     })
     .catch((err) => {
       logger.error(`MongoDB connection failed: ${err.message}`);
@@ -215,6 +223,29 @@ function _startSubscriptionExpirySweep() {
 
   runSweep(); // run once shortly after startup, then on the interval
   setInterval(runSweep, SWEEP_INTERVAL_MS);
+}
+
+// ── Webhook retry loop (WP-05, 07 §2.2) ──────────────────────────────────────
+// Every minute: apply stored webhook events that are not processed yet (the
+// in-request attempt failed, or the process restarted right after the 200).
+// Events are claimed atomically, so this is safe with several instances; the
+// reconcile cron (src/jobs/reconcilePayments.js) runs the same step too.
+const WEBHOOK_RETRY_MS = 60 * 1000;
+
+function _startWebhookRetryLoop() {
+  const { processPending } = require('./services/webhookService');
+  let running = false;
+  const tick = () => {
+    if (running) return;
+    running = true;
+    processPending()
+      .then(({ tried, outcomes }) => {
+        if (tried) logger.info(`Webhook retry: ${tried} event(s) ${JSON.stringify(outcomes)}`);
+      })
+      .catch((err) => logger.error(`Webhook retry failed: ${err.message}`))
+      .finally(() => { running = false; });
+  };
+  setInterval(tick, WEBHOOK_RETRY_MS).unref();
 }
 
 startServer().catch((err) => {
