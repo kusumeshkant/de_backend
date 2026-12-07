@@ -9,7 +9,7 @@
  * Store B, and a store-bound admin at Store A that names Store B.
  */
 
-jest.mock('../src/utils/logger_cf', () => ({
+jest.mock('../src/utils/logger', () => ({
   info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn(),
 }));
 jest.mock('../src/utils/logger', () => ({

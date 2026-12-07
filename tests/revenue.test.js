@@ -7,7 +7,7 @@
  * status != cancelled. The same fixture runs through all six reports plus the
  * store dashboard's weekly figures, which used to be hard-coded to 0.
  */
-jest.mock('../src/utils/logger_cf', () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }));
+jest.mock('../src/utils/logger', () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }));
 jest.mock('../src/models/Order', () => require('./helpers/memoryOrders').OrderModel);
 jest.mock('../src/models/Store', () => ({
   find: jest.fn().mockResolvedValue([{ _id: 'aaaaaaaaaaaaaaaaaaaaaaa1', name: 'DQ UAT Demo Mart', storeCode: 'DQUAT01' }]),
@@ -21,7 +21,7 @@ jest.mock('../src/models/User', () => ({
 }));
 jest.mock('../src/models/PendingPayment', () => ({}));
 jest.mock('../src/models/CartCheckEvent', () => ({}));
-jest.mock('../src/services/notificationService_cf', () => ({ sendNewOrderToStaff: jest.fn() }));
+jest.mock('../src/services/notificationService', () => ({ sendNewOrderToStaff: jest.fn() }));
 
 const db = require('./helpers/memoryOrders');
 const os = require('../src/services/orderService');
@@ -129,7 +129,7 @@ describe('every report uses it', () => {
 describe('store dashboard resolver', () => {
   it('reports the real weekly revenue instead of 0', async () => {
     jest.resetModules();
-    jest.doMock('../src/utils/logger_cf', () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }));
+    jest.doMock('../src/utils/logger', () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }));
     jest.doMock('firebase-admin', () => ({
       auth: () => ({ verifyIdToken: jest.fn() }), apps: [{}], initializeApp: jest.fn(),
       credential: { cert: jest.fn(), applicationDefault: jest.fn() }, messaging: () => ({ send: jest.fn() }),

@@ -19,7 +19,7 @@
 
 const { GraphQLError } = require('graphql');
 const { Roles } = require('../constants/roles');
-const logger = require('./logger_cf');
+const logger = require('./logger');
 
 /** Throws UNAUTHENTICATED if no valid Firebase token was present in the request. */
 function requireAuth(context) {

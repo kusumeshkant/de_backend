@@ -45,16 +45,18 @@ const ALLOWED_ORIGINS = [
   'https://dev-staff.dqstore.in',
   'https://dev-admin.dqstore.in',
   ...(process.env.NODE_ENV !== 'production' ? ['http://localhost:3000', 'http://localhost:5000', 'http://localhost:8080'] : []),
+  // Extra origins from the environment (comma-separated). The Vercel entry read
+  // its whole list from ALLOWED_ORIGINS; keeping the variable means an origin
+  // added there (e.g. a Pages preview) keeps working after the move to Render.
+  ...(process.env.ALLOWED_ORIGINS ?? '').split(',').map((o) => o.trim()).filter(Boolean),
 ];
 
 const corsOptions = {
   origin: (origin, callback) => {
-    // Allow requests with no Origin header (mobile apps, Postman, server-to-server)
-    if (!origin || ALLOWED_ORIGINS.includes(origin)) {
-      callback(null, true);
-    } else {
-      callback(new Error(`CORS: origin '${origin}' is not allowed`));
-    }
+    // Allow requests with no Origin header (mobile apps, Postman, server-to-server).
+    // A disallowed origin gets no CORS headers (the browser blocks it) instead of
+    // a 500 from a thrown error.
+    callback(null, !origin || ALLOWED_ORIGINS.includes(origin));
   },
   credentials: false,
 };
@@ -65,16 +67,25 @@ const startServer = async () => {
   const app = express();
   const port = Number(process.env.PORT) || 4000;
 
-  // Health check — responds immediately so Azure startup probe passes
-  // before MongoDB finishes connecting
-  app.get('/health', (req, res) => res.json({ status: 'ok' }));
+  // Render (and any load balancer) sits one proxy hop in front of the app.
+  // Without this, req.ip is the proxy's address, so the rate limiter below
+  // would count every user against one shared 200-request budget.
+  app.set('trust proxy', 1);
 
-  // Version check — helps verify environment & deployment
+  // Health check — responds immediately (no DB, no auth) so the platform's
+  // health check passes before MongoDB finishes connecting.
+  // /graphql/health is the path the old Vercel entry answered; kept as an alias.
+  const health = (req, res) => res.json({ status: 'ok', db: mongoose.connection.readyState === 1 ? 'connected' : 'not_connected' });
+  app.get('/health', health);
+  app.get('/graphql/health', health);
+
+  // Version check — which commit is running. Render sets RENDER_GIT_COMMIT.
   app.get('/version', (req, res) => {
     res.json({
-      env: process.env.NODE_ENV || "unknown",
-      version: "UAT-v2-products-pagination",
-      timestamp: new Date().toISOString()
+      env: process.env.NODE_ENV || 'unknown',
+      commit: (process.env.RENDER_GIT_COMMIT || 'local').slice(0, 7),
+      service: process.env.RENDER_SERVICE_NAME || 'local',
+      timestamp: new Date().toISOString(),
     });
   });
 
@@ -91,6 +102,14 @@ const startServer = async () => {
     // Apollo Server v4 disables introspection automatically in production
     // (when NODE_ENV=production). Explicit override only needed in dev.
     introspection: process.env.NODE_ENV !== 'production',
+    formatError: (formattedError, error) => {
+      // Log unexpected server errors with their real message; the client only
+      // ever sees the formatted error (carried over from the Vercel entry).
+      if (formattedError.extensions?.code === 'INTERNAL_SERVER_ERROR') {
+        logger.error(`[graphql] Internal error: ${error?.message ?? formattedError.message}`);
+      }
+      return formattedError;
+    },
   });
 
   await server.start();
@@ -103,6 +122,10 @@ const startServer = async () => {
     '/graphql',
     limiter,
     cors(corsOptions),
+    // cors() answers preflights for allowed origins. A preflight from any other
+    // origin would fall through to Apollo and become a 500; answer it with an
+    // empty 204 (no CORS headers, so the browser still blocks the origin).
+    (req, res, next) => (req.method === 'OPTIONS' ? res.sendStatus(204) : next()),
     express.json(),
     expressMiddleware(server, {
       /**
@@ -139,9 +162,23 @@ const startServer = async () => {
   );
 
   // Start listening BEFORE connecting to MongoDB so the startup probe passes
-  app.listen(port, () => {
+  const httpServer = app.listen(port, () => {
     logger.info(`Server listening on port ${port}`);
   });
+
+  // Render sends SIGTERM to the old instance on every deploy. Stop taking new
+  // connections, let in-flight requests finish, then close the DB connection.
+  const shutdown = (signal) => {
+    logger.info(`${signal} received — shutting down`);
+    httpServer.close(() => {
+      mongoose.connection.close(false)
+        .catch(() => {})
+        .finally(() => process.exit(0));
+    });
+    setTimeout(() => process.exit(0), 10_000).unref();
+  };
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT'));
 
   // Connect to MongoDB in the background
   mongoose.connect(process.env.MONGO_URI)
@@ -156,12 +193,9 @@ const startServer = async () => {
 };
 
 // ── Subscription expiry sweep ─────────────────────────────────────────────────
-// Only meaningful on a long-running process (this file — Azure Container Apps /
-// any always-on host). The Vercel serverless entry (api/graphql.js) has no
-// equivalent, since a stateless function can't hold a setInterval between
-// invocations; there the sweep must be triggered externally via the
-// runSubscriptionExpirySweep mutation (e.g. a scheduled GitHub Action or
-// platform cron hitting the GraphQL endpoint).
+// Runs inside this long-lived process (Render web service). With more than one
+// instance the sweep would run on each, so move it to a Render cron job before
+// the service is ever scaled out.
 const SWEEP_INTERVAL_MS = 6 * 60 * 60 * 1000; // 6 hours
 
 function _startSubscriptionExpirySweep() {

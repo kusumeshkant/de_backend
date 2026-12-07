@@ -6,7 +6,7 @@
  * guard that runs after the read/write would still pass a test that only
  * checks the thrown error (03 §9, 07 §5).
  */
-jest.mock('../src/utils/logger_cf', () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }));
+jest.mock('../src/utils/logger', () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }));
 jest.mock('../src/utils/logger', () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }));
 jest.mock('firebase-admin', () => ({
   auth: () => ({ verifyIdToken: jest.fn() }), apps: [{}], initializeApp: jest.fn(),
@@ -17,7 +17,7 @@ jest.mock('../src/models/Order', () => ({
   findById: jest.fn(() => ({ select: jest.fn().mockResolvedValue({ storeId: '000000000000000000000001' }) })),
 }));
 jest.mock('../src/models/User', () => ({ findById: jest.fn().mockResolvedValue({ fcmToken: 'fcm-customer' }) }));
-jest.mock('../src/services/notificationService_cf', () => ({
+jest.mock('../src/services/notificationService', () => ({
   sendOrderConfirmation: jest.fn().mockResolvedValue(), sendOrderStatusUpdate: jest.fn().mockResolvedValue(),
   sendNewOrderToStaff: jest.fn().mockResolvedValue(), sendPermissionRequestNotification: jest.fn().mockResolvedValue(),
   sendPermissionStatusNotification: jest.fn().mockResolvedValue(),
@@ -33,7 +33,7 @@ jest.mock('../src/services/exitService', () => ({
 
 const { Roles } = require('../src/constants/roles');
 const exitService = require('../src/services/exitService');
-const notifications = require('../src/services/notificationService_cf');
+const notifications = require('../src/services/notificationService');
 const resolvers = require('../src/resolvers');
 
 const STORE_A = '000000000000000000000001';

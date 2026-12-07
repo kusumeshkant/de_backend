@@ -7,8 +7,5 @@ logs
 dist
 README.md
 docker-compose.yml
-wrangler.toml
-build-worker.mjs
-worker.js
 tests
 jest.config.js

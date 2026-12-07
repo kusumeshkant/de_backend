@@ -7,7 +7,7 @@
  *     that left the store).
  * Runs the REAL service against the atomic in-memory Order model.
  */
-jest.mock('../src/utils/logger_cf', () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }));
+jest.mock('../src/utils/logger', () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }));
 jest.mock('../src/models/Order', () => require('./helpers/memoryOrders').OrderModel);
 jest.mock('../src/models/Store', () => ({ findById: jest.fn().mockResolvedValue({ name: 'S', storeCode: 'S01' }) }));
 const mockRestock = jest.fn().mockResolvedValue({});
@@ -15,7 +15,7 @@ jest.mock('../src/models/Product', () => ({ findOneAndUpdate: (...a) => mockRest
 jest.mock('../src/models/PendingPayment', () => ({}));
 jest.mock('../src/models/CartCheckEvent', () => ({}));
 jest.mock('../src/models/User', () => ({}));
-jest.mock('../src/services/notificationService_cf', () => ({ sendNewOrderToStaff: jest.fn() }));
+jest.mock('../src/services/notificationService', () => ({ sendNewOrderToStaff: jest.fn() }));
 
 const db = require('./helpers/memoryOrders');
 const Order = require('../src/models/Order');

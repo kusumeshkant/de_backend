@@ -1,70 +1,90 @@
 # ─────────────────────────────────────────────────────────────────────────────
-# Render Infrastructure as Code — DQ Backend UAT
+# Render Blueprint: the DQ backend's only runtime (WP-01, ADR-09).
 #
-# This file defines the dq-backend-uat service on Render.
-# It is the reference definition. The actual service must be created once
-# in the Render dashboard (or via `render blueprint apply`).
+#   dq-backend-prod  production · branch main    · deploys only when started by hand
+#   dq-backend-uat   staging    · branch develop · deploys on every develop push
 #
-# Environment variables marked sync:false MUST be set manually in
-# the Render dashboard under the service's Environment tab.
-# They are never stored in this file.
+# One Docker image (./Dockerfile, Node 24), one entry point (src/index.js).
+# Vercel (api/graphql.js) and the Cloudflare Worker (worker.js) were removed
+# in WP-01.
 #
-# Region: Singapore (closest to India Central — matches Azure Central India)
-# Plan:   starter ($7/month) — always-on, no cold-start delays
-#         Free tier is supported but causes ~60s cold starts for health checks.
+# Secrets: every envVar marked `sync: false` is set by hand in the Render
+# dashboard (service → Environment). Values are never stored in this file.
 #
-# STATUS 2026-07-16: PRODUCTION now runs on Vercel (de-backend-iota.vercel.app,
-# deployed via Vercel's own git integration, not GitHub Actions) — the Azure
-# subscription that hosted rg-dq-prod (both ca-dq-backend and ca-dq-uat) no
-# longer exists. This Render UAT service itself was also unreachable when last
-# checked (curl timeout) despite its last GitHub Actions deploy (2026-06-03)
-# succeeding — worth confirming its billing/suspension status separately.
+# Region: Singapore (closest Render region to India).
+# Plan:   starter = always-on (no free-tier sleep, no cold starts).
+#         Move prod to `standard` if memory stays above ~400 MB.
+#
+# Cron jobs (type: cron) are appended at the end of this file by later WPs
+# (WP-05 payment reconciliation, WP-12 shift day-end, WP-22 exports).
+# Append only; don't edit the two web services without T0.
 # ─────────────────────────────────────────────────────────────────────────────
 
 services:
+  # ── Production ──────────────────────────────────────────────────────────────
+  - type: web
+    name: dq-backend-prod
+    runtime: docker
+    region: singapore
+    plan: starter
+    branch: main
+    # Production never deploys on push. Release = merge to main, then
+    # "Manual Deploy → Deploy latest commit" in the dashboard (or the deploy hook).
+    autoDeploy: false
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    domains:
+      - api.dqstore.in
+
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: MONGO_URI            # dq_production
+        sync: false
+      - key: FIREBASE_SERVICE_ACCOUNT   # single-line JSON, private_key newlines as \n
+        sync: false
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      # Optional: extra comma-separated CORS origins on top of the list in src/index.js.
+      - key: ALLOWED_ORIGINS
+        sync: false
+      # Copy the current Vercel production value. 'false' disables subscription gating.
+      - key: SUBSCRIPTION_ENABLED
+        sync: false
+      # PORT is set by Render; the app reads process.env.PORT || 4000.
+
+  # ── Staging (UAT) ───────────────────────────────────────────────────────────
   - type: web
     name: dq-backend-uat
-    env: docker
+    runtime: docker
     region: singapore
     plan: starter
     branch: develop
+    autoDeploy: true
     dockerfilePath: ./Dockerfile
     dockerContext: .
     healthCheckPath: /health
 
     envVars:
-      # Runtime environment — staging enables schema validation,
-      # introspection, and dev CORS origins (same behaviour as Azure UAT).
+      # staging: schema validation at boot, introspection on, localhost CORS origins.
       - key: NODE_ENV
         value: staging
-
-      # MongoDB Atlas connection string — set manually in Render dashboard.
-      - key: MONGO_URI
+      - key: MONGO_URI            # dq_uat, never dq_production
         sync: false
-
-      # Firebase Admin SDK service account — set manually in Render dashboard.
-      # Paste the full JSON object as a single-line string (same format as Azure).
       - key: FIREBASE_SERVICE_ACCOUNT
         sync: false
-
-      # Application Insights — Azure-specific. Leave empty on Render.
-      # Render provides its own logging via the dashboard log stream.
-      - key: APPLICATIONINSIGHTS_CONNECTION_STRING
-        value: ""
-
-      # Razorpay test-mode keys — set manually in Render dashboard.
-      - key: RAZORPAY_KEY_ID
+      - key: RAZORPAY_KEY_ID      # test-mode keys only
         sync: false
       - key: RAZORPAY_KEY_SECRET
         sync: false
-
-      # Resend transactional email — set manually in Render dashboard.
       - key: RESEND_API_KEY
         sync: false
-
-      # Subscription kill switch — set to 'false' to disable entirely.
+      - key: ALLOWED_ORIGINS
+        sync: false
       - key: SUBSCRIPTION_ENABLED
         value: "true"
-
-      # PORT is set automatically by Render. Do not override it here.
-      # The app reads process.env.PORT || 4000 and binds to 0.0.0.0.

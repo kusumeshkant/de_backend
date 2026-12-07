@@ -12,7 +12,7 @@
  */
 
 const mockLoggerWarn = jest.fn();
-jest.mock('../src/utils/logger_cf', () => ({
+jest.mock('../src/utils/logger', () => ({
   info: jest.fn(), warn: mockLoggerWarn, error: jest.fn(), debug: jest.fn(),
 }));
 
@@ -55,7 +55,7 @@ jest.mock('../src/models/PendingPayment', () => ({
 jest.mock('../src/models/CartCheckEvent', () => ({ findOneAndUpdate: jest.fn().mockResolvedValue(null) }));
 jest.mock('../src/models/Store', () => ({ findById: jest.fn().mockResolvedValue({ name: 'S', storeCode: 'S01' }) }));
 jest.mock('../src/models/User', () => ({}));
-jest.mock('../src/services/notificationService_cf', () => ({ sendNewOrderToStaff: jest.fn().mockResolvedValue() }));
+jest.mock('../src/services/notificationService', () => ({ sendNewOrderToStaff: jest.fn().mockResolvedValue() }));
 
 const Product = require('../src/models/Product');
 const { createOrder } = require('../src/services/orderService');
