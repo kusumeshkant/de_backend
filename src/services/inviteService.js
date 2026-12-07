@@ -1,8 +1,10 @@
 const crypto = require('crypto');
+const { GraphQLError } = require('graphql');
 const { Resend } = require('resend');
 const StaffInvite = require('../models/StaffInvite');
 const User = require('../models/User');
 const { Roles, RoleGroups } = require('../constants/roles');
+const { getOrCreateUser, normalizeEmail } = require('./userService');
 
 // ── Invite code generator ─────────────────────────────────────────────────────
 // Format: DQ-XXXX-XXXX (e.g. DQ-A3FX-9K2M) — easy to read, easy to type
@@ -89,13 +91,99 @@ function buildInviteEmail({ name, storeName, token, expiresAt }) {
   };
 }
 
+// ── Refusals ──────────────────────────────────────────────────────────────────
+// Every invite refusal carries its reason in extensions.code, so clients
+// switch on the code and never on the message text.
+function refusal(code, message) {
+  return new GraphQLError(message, { extensions: { code } });
+}
+
+// ── Input normalisation ───────────────────────────────────────────────────────
+
+// Deliberately loose (one @, no whitespace, a dot in the domain). The real
+// proof that an address works is its owner verifying it in Firebase.
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function normalizeInviteEmail(raw) {
+  const email = normalizeEmail(raw);
+  if (typeof email !== 'string' || email.length > 254 || !EMAIL_RE.test(email)) {
+    throw refusal('INVALID_EMAIL', 'Enter a valid email address for the invite.');
+  }
+  return email;
+}
+
+/**
+ * Canonical DQ-XXXX-XXXX form of a typed code. Case, spaces and dashes are
+ * forgiven; anything that cannot be a code comes back null.
+ */
+function normalizeInviteCode(raw) {
+  if (typeof raw !== 'string') return null;
+  const s = raw.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!/^DQ[A-Z0-9]{8}$/.test(s)) return null;
+  return `DQ-${s.slice(2, 6)}-${s.slice(6)}`;
+}
+
+const cleanName = (name) =>
+  (typeof name === 'string' && name.trim() ? name.trim().slice(0, 100) : null);
+
+// ── Who may join a store ──────────────────────────────────────────────────────
+
+const isAdminAccount = (user) =>
+  (user.roles ?? []).some((r) => r === Roles.ADMIN || r === Roles.PLATFORM_ADMIN);
+
+const staffStoreOf = (user) =>
+  ((user.roles ?? []).includes(Roles.STAFF) && user.storeId ? String(user.storeId) : null);
+
+/**
+ * Admins and platform admins never become staff through an invite, and an
+ * operator's store is never moved silently: staff of another store must be
+ * removed there first. Checked when the invite is issued (so the admin finds
+ * out early) and again when it is redeemed (the account may have changed).
+ */
+function assertCanJoinStore(user, storeId) {
+  if (!user) return;
+  if (isAdminAccount(user)) {
+    throw refusal('INVITE_ADMIN_ACCOUNT',
+      'Admin accounts cannot join a store as staff. Use a separate email address for staff work.');
+  }
+  const current = staffStoreOf(user);
+  if (current && current === String(storeId)) {
+    throw refusal('INVITE_ALREADY_STAFF', 'This account is already staff at this store.');
+  }
+  if (current) {
+    throw refusal('INVITE_STAFF_OF_OTHER_STORE',
+      "This account is staff at another store. That store's admin must remove it before it can join a new one.");
+  }
+}
+
+/**
+ * The write-side twin of assertCanJoinStore. The role grant only lands if the
+ * account is STILL joinable at the moment of the write, so a promotion or a
+ * store assignment that happens between our read and our write can never be
+ * overwritten.
+ */
+const joinableAccount = (uid) => ({
+  firebase_uid: uid,
+  roles: { $nin: [Roles.ADMIN, Roles.PLATFORM_ADMIN] },
+  $or: [{ roles: { $ne: Roles.STAFF } }, { storeId: null }],
+});
+
+const isStaffOf = (user, storeId) => staffStoreOf(user) === String(storeId);
+
 // ── Service functions ─────────────────────────────────────────────────────────
 
-async function inviteStaff({ email, name, storeId, storeName }) {
+async function inviteStaff({ email: rawEmail, name: rawName, storeId, storeName }) {
+  const email = normalizeInviteEmail(rawEmail);
+  const name = cleanName(rawName);
+  if (!name) throw refusal('INVALID_NAME', "Enter the staff member's name.");
+
+  assertCanJoinStore(await User.findOne({ email }), storeId);
+
   // Check for existing unused invite for same email+store
   const existing = await StaffInvite.findOne({ email, storeId, used: false, expiresAt: { $gt: new Date() } });
   if (existing) {
-    throw new Error(`An active invite already exists for ${email}. It expires on ${existing.expiresAt.toLocaleDateString('en-IN')}.`);
+    throw refusal('INVITE_EXISTS',
+      `An active invite already exists for ${email}. It expires on ${existing.expiresAt.toLocaleDateString('en-IN')}.`);
   }
 
   const token = generateInviteCode();
@@ -105,6 +193,7 @@ async function inviteStaff({ email, name, storeId, storeName }) {
 
   // Send via Resend — must be awaited in serverless (Vercel kills the process
   // immediately after the response is sent, so fire-and-forget never completes).
+  // Invite codes are never logged: whoever reads the logs could redeem them.
   if (process.env.RESEND_API_KEY) {
     try {
       const resend = getResend();
@@ -124,7 +213,7 @@ async function inviteStaff({ email, name, storeId, storeName }) {
       console.error('[Invite] Email exception:', err.message);
     }
   } else {
-    console.log(`[Invite] Resend not configured. Token for ${email}: ${token}`);
+    console.log(`[Invite] Resend not configured; invite for ${email} created without an email.`);
   }
 
   return invite;
@@ -144,30 +233,105 @@ async function bulkInviteStaff({ invites, storeId, storeName }) {
   return results;
 }
 
-async function validateInviteToken(token) {
-  const invite = await StaffInvite.findOne({ token });
-  if (!invite) throw new Error('Invalid invite code. Please check and try again.');
-  if (invite.used) throw new Error('This invite code has already been used.');
-  if (invite.expiresAt < new Date()) throw new Error('This invite code has expired. Ask your store admin to send a new one.');
+/** The caller must hold a code and a verified email before any lookup runs. */
+function assertInviteCaller(token, identity) {
+  if (typeof token !== 'string' || !token.trim()) {
+    throw refusal('INVITE_REQUIRED', 'An invite code is required. Ask your store admin to send you one.');
+  }
+  if (!identity?.email || identity.emailVerified !== true) {
+    throw refusal('EMAIL_NOT_VERIFIED',
+      'Verify your email address first: open the link we emailed you, then try again.');
+  }
+}
+
+/**
+ * The invite behind a code, but only for the address it was issued to.
+ * An unknown code and someone else's code get the same answer, so a code
+ * reveals nothing (store, expiry, used or not) to anyone but its invitee.
+ */
+async function findInviteFor(token, email) {
+  const code = normalizeInviteCode(token);
+  const invite = code ? await StaffInvite.findOne({ token: code }) : null;
+  if (!invite || normalizeEmail(invite.email) !== normalizeEmail(email)) {
+    throw refusal('INVITE_INVALID',
+      'This invite code is not valid for the email you signed in with. ' +
+      'Check the code, or sign in with the address your admin invited.');
+  }
+  if (invite.used) throw refusal('INVITE_USED', 'This invite code has already been used.');
+  if (invite.expiresAt <= new Date()) {
+    throw refusal('INVITE_EXPIRED', 'This invite code has expired. Ask your store admin to send a new one.');
+  }
   return invite;
 }
 
-async function acceptInvite({ token, uid }) {
-  const invite = await validateInviteToken(token);
+/** Preview for the invitee: which store, and until when. Nothing else. */
+async function validateInviteToken({ token, identity }) {
+  assertInviteCaller(token, identity);
+  const invite = await findInviteFor(token, identity.email);
+  return { storeName: invite.storeName ?? null, expiresAt: new Date(invite.expiresAt).toISOString() };
+}
 
-  // Add staff role without removing existing roles (customer stays intact)
-  const user = await User.findOneAndUpdate(
-    { firebase_uid: uid },
-    { $addToSet: { roles: Roles.STAFF }, $set: { storeId: invite.storeId } },
+/**
+ * Redeem an invite for the signed-in caller. Shared by acceptInvite (existing
+ * account) and registerStaffWithInvite (creates the account if missing).
+ *
+ * Order matters: every refusal happens before anything is written; the invite
+ * is then claimed atomically BEFORE staff is granted (two requests with one
+ * code cannot both win), and the claim is released if the grant fails.
+ */
+async function redeemInvite({ token, identity, name: rawName, createAccount }) {
+  assertInviteCaller(token, identity);
+  const invite = await findInviteFor(token, identity.email);
+  const { uid } = identity;
+  const name = cleanName(rawName);
+
+  const existing = await User.findOne({ firebase_uid: uid });
+  if (!existing && !createAccount) {
+    throw refusal('ACCOUNT_NOT_FOUND', 'No DQ account found for this sign-in. Register in the DQ Staff app with your invite code.');
+  }
+  assertCanJoinStore(existing, invite.storeId);
+
+  const claimed = await StaffInvite.findOneAndUpdate(
+    { _id: invite._id, used: false, expiresAt: { $gt: new Date() } },
+    { $set: { used: true, usedAt: new Date(), usedBy: uid } },
     { new: true }
   );
-  if (!user) throw new Error('User not found. Please sign in and try again.');
+  if (!claimed) throw refusal('INVITE_USED', 'This invite code has already been used.');
 
-  // Mark invite as used
-  await StaffInvite.findByIdAndUpdate(invite._id, { used: true, usedAt: new Date() });
-
-  return user;
+  try {
+    let user = existing ? null : await getOrCreateUser(
+      { uid, email: identity.email, phone: identity.phone ?? null },
+      { roles: [Roles.STAFF], storeId: invite.storeId, name }
+    );
+    // An existing account — or one created concurrently, which getOrCreateUser
+    // returns as it found it — gets staff only if it is still joinable.
+    if (!user || !isStaffOf(user, invite.storeId)) {
+      user = await User.findOneAndUpdate(
+        joinableAccount(uid),
+        { $addToSet: { roles: Roles.STAFF }, $set: { storeId: invite.storeId, ...(name ? { name } : {}) } },
+        { new: true }
+      );
+      if (!user) {
+        assertCanJoinStore(await User.findOne({ firebase_uid: uid }), invite.storeId);
+        throw refusal('ACCOUNT_CHANGED', 'Your account changed while joining the store. Please try again.');
+      }
+    }
+    return user;
+  } catch (err) {
+    // Release our claim so the code stays usable after a failed grant.
+    await StaffInvite.findOneAndUpdate(
+      { _id: invite._id, usedBy: uid },
+      { $set: { used: false }, $unset: { usedAt: 1, usedBy: 1 } }
+    ).catch(() => {});
+    throw err;
+  }
 }
+
+const acceptInvite = ({ token, identity }) =>
+  redeemInvite({ token, identity, createAccount: false });
+
+const registerStaffWithInvite = ({ token, identity, name }) =>
+  redeemInvite({ token, identity, name, createAccount: true });
 
 async function getStoreStaff(storeId) {
   return User.find({ storeId, roles: { $in: RoleGroups.STORE_OPERATORS } }).sort({ name: 1 });
@@ -196,6 +360,8 @@ module.exports = {
   bulkInviteStaff,
   validateInviteToken,
   acceptInvite,
+  registerStaffWithInvite,
+  normalizeInviteCode,
   getStoreStaff,
   removeStaff,
   getPendingInvites,

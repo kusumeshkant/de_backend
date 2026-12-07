@@ -2,12 +2,13 @@
 const { Roles, AppId, RoleHint, RoleGroups } = require('./constants/roles');
 const { PLAN_LIMITS } = require('./constants/feature_keys');
 const { getOrCreateUser, getProfile, updateProfile, updateFcmToken, getAllStaff, getStaffPaginated, updateUserRole, upgradeToAdmin, getUserByEmail, ensureCustomerRole } = require('./services/userService');
-const { inviteStaff, bulkInviteStaff, validateInviteToken, acceptInvite, getStoreStaff, removeStaff, getPendingInvites, cancelInvite } = require('./services/inviteService');
+const { inviteStaff, bulkInviteStaff, validateInviteToken, acceptInvite, registerStaffWithInvite, getStoreStaff, removeStaff, getPendingInvites, cancelInvite } = require('./services/inviteService');
 const { sendOrderConfirmation, sendOrderStatusUpdate, sendNewOrderToStaff, sendPermissionRequestNotification, sendPermissionStatusNotification } = require('./services/notificationService_cf');
 const { getProductByBarcode, getStoreProducts, getProductsPaginated, createProduct, updateProduct, deleteProduct, bulkUpsertProducts, getUploadLogs } = require('./services/productService');
 const { getStores, getStoreById, getStoreByCode, getNearbyStores, createStore, updateStore, deleteStore, getStoresPaginated } = require('./services/storeService');
 const { createOrder, findOrderForPayment, getPendingForUser, getMyOrders, getOrderById, getStoreOrders, getOrderByIdForStaff, updateOrderStatus, flagOrderIssue, getAllOrders, getOrdersPaginated, getDashboardStats, getStoreStats, validateCartStock, getStoreAnalytics, getCustomerRetention, getStaffPerformance, getBasketAbandonmentStats, getCustomerLTV, getMonthlyRevenue } = require('./services/orderService');
 const { createRazorpayOrderForAmount, createRazorpayOrderFromCart, verifyPayment } = require('./services/razorpayService');
+const { verifyExit, completeExit, completeManualExit, getOpenPaidOrders, clearOrderFlag, exitQrFor } = require('./services/exitService');
 const { requestPermission, getPendingRequests, getAllRequests, getMyRequests, approveRequest, rejectRequest, revokePermission, getStaffPermissions, checkPermission } = require('./services/permissionService');
 const { generateDiscountCode, validateDiscountCode, consumeDiscountCode, getDiscountLogs } = require('./services/discountService');
 const { logProductCreate, logProductUpdate, logProductDelete, getProductChangeLogs } = require('./services/auditLogService');
@@ -48,6 +49,21 @@ const {
   requireTargetStore,
   assertOrderInScope,
 } = require('./utils/guards');
+
+// Admins (store admin or platform admin) may complete the exit for their own
+// order; staff may not (decision 4, Task 6).
+const isExitAdmin = (user) => hasRole(user, Roles.ADMIN) || isPlatformAdmin(user);
+
+// Tell the customer their exit went through. Fire-and-forget: the exit is
+// already recorded, a push failure must not turn it into an error.
+function notifyExited(result) {
+  if (result?.outcome !== 'EXITED' || !result.order) return;
+  const User = require('./models/User');
+  Promise.resolve(User.findById(result.order.user))
+    .then((customer) => customer?.fcmToken
+      && sendOrderStatusUpdate(customer.fcmToken, { status: 'completed', storeName: result.order._storeName }))
+    .catch(() => {});
+}
 
 // ── Resolvers ───────────────────────────────────────────────────────────────────
 
@@ -296,6 +312,35 @@ const resolvers = {
       }
     },
 
+    // Exit QR scan — read-only. The lookup itself is scoped to the caller's
+    // store, so another store's order is simply NOT_FOUND (nothing leaks).
+    verifyExit: async (_, { code }, context) => {
+      requireAuth(context);
+      try {
+        const user = requireDbUser(context);
+        requireRole(user, Roles.STAFF, Roles.ADMIN);
+        const storeScope = resolveStoreScope(user); // store-less non-platform caller → FORBIDDEN
+        return await verifyExit({ code, caller: user, isAdmin: isExitAdmin(user), storeScope });
+      } catch (error) {
+        logger.error(`verifyExit error: ${error.message}`);
+        throw error;
+      }
+    },
+
+    openPaidOrders: async (_, { storeId }, context) => {
+      requireAuth(context);
+      try {
+        const user = requireDbUser(context);
+        requireRole(user, Roles.STAFF, Roles.ADMIN);
+        if (storeId) requireStoreOwnership(user, storeId); // naming another store is refused, not ignored
+        const target = requireTargetStore(user, storeId);
+        return await getOpenPaidOrders(target);
+      } catch (error) {
+        logger.error(`openPaidOrders error: ${error.message}`);
+        throw error;
+      }
+    },
+
     storeProducts: async (_, { storeId }, context) => {
       requireAuth(context);
       try {
@@ -322,10 +367,11 @@ const resolvers = {
       }
     },
 
+    // Store name + expiry only, and only to the invited, verified email.
     validateInviteToken: async (_, { token }, context) => {
       requireAuth(context);
       try {
-        return await validateInviteToken(token);
+        return await validateInviteToken({ token, identity: context.user });
       } catch (error) {
         logger.error(`validateInviteToken error: ${error.message}`);
         throw error;
@@ -417,9 +463,11 @@ const resolvers = {
             thisWeekOrders,
             lastWeekOrders,
             orderGrowthRate: lastWeekOrders > 0 ? ((thisWeekOrders - lastWeekOrders) / lastWeekOrders) * 100 : null,
-            thisWeekRevenue: 0,
-            lastWeekRevenue: 0,
-            revenueGrowthRate: null,
+            thisWeekRevenue: stats.thisWeekRevenue ?? 0,
+            lastWeekRevenue: stats.lastWeekRevenue ?? 0,
+            revenueGrowthRate: stats.lastWeekRevenue > 0
+              ? ((stats.thisWeekRevenue - stats.lastWeekRevenue) / stats.lastWeekRevenue) * 100
+              : null,
           };
         }
         // Platform-wide totals across every store — platform scope.
@@ -824,9 +872,22 @@ const resolvers = {
     acceptInvite: async (_, { token }, context) => {
       requireAuth(context);
       try {
-        return await acceptInvite({ token, uid: context.user.uid });
+        return await acceptInvite({ token, identity: context.user });
       } catch (error) {
         logger.error(`acceptInvite error: ${error.message}`);
+        throw error;
+      }
+    },
+
+    // dq_staff Register screen: creates the account as staff (never as a
+    // customer). No role guard: the caller has no role yet. The invite, bound
+    // to the caller's verified email, is the authorisation.
+    registerStaffWithInvite: async (_, { token, name }, context) => {
+      requireAuth(context);
+      try {
+        return await registerStaffWithInvite({ token, name, identity: context.user });
+      } catch (error) {
+        logger.error(`registerStaffWithInvite error: ${error.message}`);
         throw error;
       }
     },
@@ -969,6 +1030,57 @@ const resolvers = {
         );
       } catch (error) {
         logger.error(`flagOrderIssue error: ${error.message}`);
+        throw error;
+      }
+    },
+
+    // Exit by QR (A5 / F-10). Role and store scope are checked before any
+    // read; the exit itself is one atomic, single-use write in exitService.
+    completeExit: async (_, { code, verifiedLineIds, requestId }, context) => {
+      requireAuth(context);
+      try {
+        const user = requireDbUser(context);
+        requireRole(user, Roles.STAFF, Roles.ADMIN);
+        const storeScope = resolveStoreScope(user);
+        const result = await completeExit({
+          code, verifiedLineIds, requestId, caller: user, isAdmin: isExitAdmin(user), storeScope,
+        });
+        notifyExited(result);
+        return result;
+      } catch (error) {
+        logger.error(`completeExit error: ${error.message}`);
+        throw error;
+      }
+    },
+
+    // Exit from the open-paid-orders list, without a QR. Reason required.
+    completeManualExit: async (_, { orderId, reason, verifiedLineIds, requestId }, context) => {
+      requireAuth(context);
+      try {
+        const user = requireDbUser(context);
+        requireRole(user, Roles.STAFF, Roles.ADMIN);
+        const storeScope = resolveStoreScope(user);
+        const result = await completeManualExit({
+          orderId, reason, verifiedLineIds, requestId, caller: user, isAdmin: isExitAdmin(user), storeScope,
+        });
+        notifyExited(result);
+        return result;
+      } catch (error) {
+        logger.error(`completeManualExit error: ${error.message}`);
+        throw error;
+      }
+    },
+
+    // Only an admin of the order's store may clear a flag (staff cannot).
+    clearOrderFlag: async (_, { orderId, note }, context) => {
+      requireAuth(context);
+      try {
+        const user = requireDbUser(context);
+        requireRole(user, Roles.ADMIN);
+        await assertOrderInScope(user, orderId);
+        return await clearOrderFlag({ orderId, note, caller: user });
+      } catch (error) {
+        logger.error(`clearOrderFlag error: ${error.message}`);
         throw error;
       }
     },
@@ -1428,8 +1540,29 @@ const resolvers = {
       return {
         ...f.toObject?.() ?? f,
         timestamp: f.timestamp instanceof Date ? f.timestamp.toISOString() : f.timestamp,
+        resolvedAt: f.resolvedAt instanceof Date ? f.resolvedAt.toISOString() : (f.resolvedAt ?? null),
+        resolvedByName: f.resolvedBy?.staffName ?? null,
       };
     },
+    // The exit QR is a bearer credential: only the order's owner ever gets it.
+    exitQr: (order, _, context) => {
+      const me = context?.dbUser?._id;
+      const owner = order.user?._id ?? order.user;
+      if (!me || !owner || owner.toString() !== me.toString()) return null;
+      return exitQrFor(order);
+    },
+    exitedAt: (order) => (order.exitedAt instanceof Date ? order.exitedAt.toISOString() : (order.exitedAt ?? null)),
+    exitedByName: (order) => order.exitedBy?.staffName ?? null,
+    exitMethod: (order) => order.exitMethod ?? null,
+    exitReason: (order, _, context) =>
+      (context?.dbUser && hasRole(context.dbUser, Roles.STAFF, Roles.ADMIN) ? order.exitReason ?? null : null),
+    hasOpenFlag: (order) => !!order.flaggedIssue && !order.flaggedIssue.resolvedAt,
+    ageMinutes: (order) => Math.max(0, Math.floor((Date.now() - new Date(order.createdAt).getTime()) / 60000)),
+  },
+
+  OrderItem: {
+    id: (item) => item._id?.toString() ?? null,
+    entryMethod: (item) => (item.entryMethod === 'manual' ? 'MANUAL' : 'SCAN'),
   },
 
   User: {

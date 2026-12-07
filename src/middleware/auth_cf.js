@@ -107,7 +107,7 @@ async function verifyCertSignature(token, cert) {
 
 /**
  * Verifies a Firebase ID token (JWT) in a CF Workers-compatible way.
- * Returns { uid, email, phone } on success, or null on failure.
+ * Returns { uid, email, emailVerified, phone } on success, or null on failure.
  */
 async function verifyFirebaseToken(token, projectId) {
   try {
@@ -132,6 +132,7 @@ async function verifyFirebaseToken(token, projectId) {
     return {
       uid: payload.sub,
       email: payload.email || null,
+      emailVerified: payload.email_verified === true,
       phone: payload.phone_number || null,
     };
   } catch {
