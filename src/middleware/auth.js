@@ -1,5 +1,5 @@
 const admin = require('firebase-admin');
-const logger = require('../utils/logger_cf');
+const logger = require('../utils/logger');
 
 // ── Firebase Admin initialisation ─────────────────────────────────────────────
 // Runs once at module load time. Never call initializeApp() elsewhere.

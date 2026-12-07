@@ -79,8 +79,8 @@ jest.mock('../src/models/Order', () => {
 jest.mock('../src/models/CartCheckEvent', () => ({ findOneAndUpdate: jest.fn().mockResolvedValue(null) }));
 jest.mock('../src/models/Store', () => ({ findById: jest.fn().mockResolvedValue({ name: 'S', storeCode: 'S01' }) }));
 jest.mock('../src/models/User', () => ({}));
-jest.mock('../src/services/notificationService_cf', () => ({ sendNewOrderToStaff: jest.fn().mockResolvedValue() }));
-jest.mock('../src/utils/logger_cf', () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }));
+jest.mock('../src/services/notificationService', () => ({ sendNewOrderToStaff: jest.fn().mockResolvedValue() }));
+jest.mock('../src/utils/logger', () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }));
 jest.mock('../src/services/discountService', () => ({ validateDiscountCode: mockValidateDiscount }));
 jest.mock('razorpay', () => jest.fn().mockImplementation(() => ({ orders: { create: mockRzpCreate } })));
 

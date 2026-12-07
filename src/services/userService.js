@@ -2,7 +2,7 @@ const mongoose = require('mongoose');
 const { GraphQLError } = require('graphql');
 const User = require('../models/User');
 const { Roles, RoleGroups } = require('../constants/roles');
-const logger = require('../utils/logger_cf');
+const logger = require('../utils/logger');
 
 /**
  * Canonical form for an email before storing or looking one up.

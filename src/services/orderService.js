@@ -6,9 +6,9 @@ const CartCheckEvent = require('../models/CartCheckEvent');
 const User = require('../models/User');
 const PendingPayment = require('../models/PendingPayment');
 const { GraphQLError } = require('graphql');
-const { sendNewOrderToStaff } = require('./notificationService_cf');
+const { sendNewOrderToStaff } = require('./notificationService');
 const { newExitCode } = require('./exitService');
-const logger = require('../utils/logger_cf');
+const logger = require('../utils/logger');
 
 // Revenue = money taken and kept: paid and not cancelled, whether or not the
 // customer has exited yet (decision 2, Task 6). Orders written before

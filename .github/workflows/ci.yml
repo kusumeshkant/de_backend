@@ -1,5 +1,5 @@
 # CI for every pull request and every push to develop/main (WP-00).
-# Branch protection should require the "test" and "secret-scan" checks.
+# Branch protection should require the "test", "docker" and "secret-scan" checks.
 name: CI
 
 on:
@@ -26,6 +26,19 @@ jobs:
           cache: npm
       - run: npm ci --no-audit --no-fund
       - run: npx jest --ci
+
+  # Render builds production and UAT from this Dockerfile: fail the PR, not the deploy.
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t dq-backend:ci .
+      - name: Container boots and answers /health
+        run: |
+          docker run -d --name dq -p 4000:4000 -e NODE_ENV=production -e MONGO_URI=mongodb://127.0.0.1:1/ci dq-backend:ci
+          for i in $(seq 1 20); do curl -fsS localhost:4000/health && exit 0; sleep 1; done
+          docker logs dq; exit 1
 
   secret-scan:
     runs-on: ubuntu-latest

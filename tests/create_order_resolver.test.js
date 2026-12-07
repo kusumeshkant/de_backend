@@ -12,7 +12,7 @@ const SECRET = 'test_secret_for_unit_tests';
 process.env.RAZORPAY_KEY_SECRET = SECRET;
 const sign = (orderId, paymentId) => crypto.createHmac('sha256', SECRET).update(`${orderId}|${paymentId}`).digest('hex');
 
-jest.mock('../src/utils/logger_cf', () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }));
+jest.mock('../src/utils/logger', () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }));
 jest.mock('../src/utils/logger', () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }));
 jest.mock('firebase-admin', () => ({
   auth: () => ({ verifyIdToken: jest.fn() }), apps: [{}], initializeApp: jest.fn(),
@@ -33,7 +33,7 @@ jest.mock('../src/services/discountService', () => ({
 jest.mock('../src/services/plan_limit_service', () => ({
   assertLimitNotReached: jest.fn().mockResolvedValue(), getRemainingUsage: jest.fn(), refreshUsageCounters: jest.fn().mockResolvedValue(),
 }));
-jest.mock('../src/services/notificationService_cf', () => ({
+jest.mock('../src/services/notificationService', () => ({
   sendOrderConfirmation: jest.fn().mockResolvedValue(), sendOrderStatusUpdate: jest.fn().mockResolvedValue(),
   sendNewOrderToStaff: jest.fn().mockResolvedValue(), sendPermissionRequestNotification: jest.fn().mockResolvedValue(),
   sendPermissionStatusNotification: jest.fn().mockResolvedValue(),
@@ -43,7 +43,7 @@ const { Roles } = require('../src/constants/roles');
 const orderService = require('../src/services/orderService');
 const discountService = require('../src/services/discountService');
 const planLimits = require('../src/services/plan_limit_service');
-const notifications = require('../src/services/notificationService_cf');
+const notifications = require('../src/services/notificationService');
 const resolvers = require('../src/resolvers');
 
 const STORE_PAID = 'store-paid-for';

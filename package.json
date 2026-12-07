@@ -7,14 +7,10 @@
     "start": "node src/index.js",
     "dev": "nodemon src/index.js",
     "test": "jest",
-    "seed": "node src/seed.js",
-    "build:worker": "node build-worker.mjs",
-    "deploy": "node build-worker.mjs && wrangler deploy",
-    "worker:dev": "node build-worker.mjs && wrangler dev --no-bundle"
+    "seed": "node src/seed.js"
   },
   "dependencies": {
     "@apollo/server": "^4.11.0",
-    "@as-integrations/next": "^3.0.0",
     "applicationinsights": "^3.14.0",
     "cors": "^2.8.6",
     "dotenv": "^17.2.3",
@@ -26,8 +22,7 @@
     "mongoose": "^7.0.0",
     "nodemailer": "^8.0.4",
     "razorpay": "^2.9.6",
-    "resend": "^6.10.0",
-    "winston": "^3.10.0"
+    "resend": "^6.10.0"
   },
   "devDependencies": {
     "jest": "^29.7.0",
