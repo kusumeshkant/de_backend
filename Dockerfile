@@ -1,6 +1,6 @@
 # Production image — compatible with Azure Container Apps and Render.
 # PORT is read from the environment (process.env.PORT || 4000).
-FROM node:20-alpine
+FROM node:24-alpine
 
 # Create non-root user for security
 RUN addgroup -S appgroup && adduser -S appuser -G appgroup
