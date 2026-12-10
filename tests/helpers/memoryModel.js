@@ -4,10 +4,12 @@
  * Generic in-memory stand-in for a Mongoose model (WP-05 tests).
  *
  * Supports what the payment/webhook code uses: create / new + save, findOne,
- * findById, find (sort, limit, select, lean), findOneAndUpdate, updateOne,
- * updateMany, countDocuments. Filters: equality, null (= missing or null),
- * $in, $ne, $lt, $gte, $exists, $type: 'string', $or. Updates: $set, $unset,
- * $inc. Unique keys raise { code: 11000 } like MongoDB.
+ * findById, find (sort, limit, select, lean, session), findOneAndUpdate
+ * (incl. upsert), updateOne, updateMany, countDocuments, distinct. Filters:
+ * equality, null (= missing or null), $in, $nin, $ne, $lt, $lte, $gt, $gte,
+ * $exists, $type: 'string', $or; an array field matches when any element does
+ * (like MongoDB, for e.g. `roles`). Updates: $set, $unset, $inc. Unique keys
+ * raise { code: 11000 } like MongoDB. (WP-07 added the extras.)
  *
  * Writes yield to the event loop first, then match + update in one synchronous
  * step (MongoDB's per-document atomicity), so concurrent callers interleave.
@@ -20,12 +22,23 @@ const isOps = (v) => v && typeof v === 'object' && !Array.isArray(v) && !(v inst
   && Object.keys(v).length > 0 && Object.keys(v).every((k) => k.startsWith('$'));
 
 function matchValue(actual, cond) {
+  if (Array.isArray(actual) && !(isOps(cond) && ('$exists' in cond || '$type' in cond))) {
+    if (isOps(cond) && '$nin' in cond) {
+      const { $nin: nin, ...rest } = cond;
+      if (actual.some((a) => nin.some((x) => same(a, x)))) return false;
+      return Object.keys(rest).length === 0 || actual.some((a) => matchValue(a, rest));
+    }
+    return actual.some((a) => matchValue(a, cond));
+  }
   if (isOps(cond)) {
     return Object.entries(cond).every(([op, v]) => {
       switch (op) {
         case '$in': return v.some((x) => (x === null ? actual == null : actual != null && same(actual, x)));
         case '$ne': return v === null ? actual != null : !(actual != null && same(actual, v));
+        case '$nin': return !v.some((x) => (x === null ? actual == null : actual != null && same(actual, x)));
         case '$lt': return actual != null && actual < v;
+        case '$lte': return actual != null && actual <= v;
+        case '$gt': return actual != null && actual > v;
         case '$gte': return actual != null && actual >= v;
         case '$exists': return v ? actual !== undefined : actual === undefined;
         case '$type': return v === 'string' ? typeof actual === 'string' : false;
@@ -80,18 +93,26 @@ function createModel({ name, unique = [], defaults = () => ({}) }) {
   function insert(data) {
     seq += 1;
     const doc = { _id: `${name.toLowerCase()}-${seq}`, ...defaults(), ...deepClone(data) };
-    if (conflict(doc)) throw Object.assign(new Error(`E11000 duplicate key (${name})`), { code: 11000 });
+    if (conflict(doc)) {
+      // Like MongoServerError: code 11000 + error labels (withTransaction reads them).
+      const err = Object.assign(new Error(`E11000 duplicate key (${name})`), { code: 11000, errorLabels: [] });
+      err.addErrorLabel = (l) => { err.errorLabels.push(l); };
+      err.hasErrorLabel = (l) => err.errorLabels.includes(l);
+      throw err;
+    }
     rows.push(doc);
     return doc;
   }
 
   function chain(promiseFactory) {
     let p;
-    const run = () => { p = p || promiseFactory(); return p; };
+    let sortSpec = null;
+    const run = () => { p = p || promiseFactory(sortSpec); return p; };
     const q = {
       select() { return q; },
       lean() { return q; },
-      sort() { return q; },
+      session() { return q; },
+      sort(spec) { sortSpec = spec; return q; },
       then(res, rej) { return run().then(res, rej); },
       catch(rej) { return run().catch(rej); },
     };
@@ -111,7 +132,15 @@ function createModel({ name, unique = [], defaults = () => ({}) }) {
   Model.rows = rows;
   Model.reset = (seed = []) => { rows.length = 0; seq = 0; seed.forEach(insert); };
   Model.create = jest.fn(async (data) => { await tick(); return clone(insert(data)); });
-  Model.findOne = jest.fn((filter) => chain(async () => { await tick(); return clone(rows.find((r) => matches(r, filter))); }));
+  const sorted = (list, spec) => {
+    if (!spec) return list;
+    const [[k, dir]] = Object.entries(spec);
+    return [...list].sort((a, b) => (get(a, k) > get(b, k) ? dir : get(a, k) < get(b, k) ? -dir : 0));
+  };
+  Model.findOne = jest.fn((filter) => chain(async (spec) => {
+    await tick();
+    return clone(sorted(rows.filter((r) => matches(r, filter)), spec)[0]);
+  }));
   Model.findById = jest.fn((id) => chain(async () => { await tick(); return clone(rows.find((r) => same(r._id, id))); }));
   Model.find = jest.fn((filter) => {
     let out = rows.filter((r) => matches(r, filter));
@@ -122,6 +151,7 @@ function createModel({ name, unique = [], defaults = () => ({}) }) {
         return q;
       },
       limit(n) { out = out.slice(0, n); return q; },
+      session() { return q; },
       select() { return q; },
       lean() { return q; },
       then(res, rej) { return Promise.resolve(out.map(clone)).then(res, rej); },
@@ -131,7 +161,13 @@ function createModel({ name, unique = [], defaults = () => ({}) }) {
   Model.findOneAndUpdate = jest.fn(async (filter, update, opts = {}) => {
     await tick();
     const doc = rows.find((r) => matches(r, filter));
-    if (!doc) return null;
+    if (!doc) {
+      if (!opts.upsert) return null;
+      const seed = Object.fromEntries(Object.entries(filter).filter(([k, v]) => !k.startsWith('$') && !isOps(v)));
+      const created = insert(seed);
+      applyUpdate(created, update);
+      return opts.new ? clone(created) : null;
+    }
     const before = clone(doc);
     applyUpdate(doc, update);
     return opts.new ? clone(doc) : before;
@@ -149,6 +185,7 @@ function createModel({ name, unique = [], defaults = () => ({}) }) {
     return { matchedCount: hit.length, modifiedCount: hit.length };
   });
   Model.countDocuments = jest.fn(async (filter) => rows.filter((r) => matches(r, filter)).length);
+  Model.distinct = jest.fn(async (field) => [...new Set(rows.map((r) => String(get(r, field))))]);
   return Model;
 }
 

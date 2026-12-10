@@ -23,6 +23,24 @@ const staffPermissionSchema = new mongoose.Schema(
     // ── Bulk upload (separate high-risk gate) ─────────────────────────────────
     canBulkUploadProducts: { type: Boolean, default: false },
 
+    // ── POS (02 §1.4, 11 §3) ─────────────────────────────────────────────────
+    // Defaults by role come from utils/permissions.js (written by
+    // posRoleService.setPosRole); false here so a document created by the
+    // discount/product flows grants no POS rights.
+    canBill:                 { type: Boolean, default: false },
+    canVoid:                 { type: Boolean, default: false },
+    canReturn:               { type: Boolean, default: false },
+    canReturnWithoutInvoice: { type: Boolean, default: false },
+    canPriceOverride:        { type: Boolean, default: false },
+    canOpenDrawer:           { type: Boolean, default: false },
+    canCloseShift:           { type: Boolean, default: false },
+    canAdjustStock:          { type: Boolean, default: false },
+    canPurchase:             { type: Boolean, default: false },
+    canViewReports:          { type: Boolean, default: false },
+    canExport:               { type: Boolean, default: false },
+    canManageCustomers:      { type: Boolean, default: false },
+    canGiveCredit:           { type: Boolean, default: false },
+
     // ── Metadata ──────────────────────────────────────────────────────────────
     grantedBy:  { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
     grantedAt:  { type: Date },
