@@ -15,7 +15,8 @@ const depthLimit = require('graphql-depth-limit');
 const mongoose = require('mongoose');
 const typeDefs = require('./schema/typeDefs');
 const resolvers = require('./resolvers');
-const { verifyToken } = require('./middleware/auth');
+const { verifyToken, getFirebaseStatus } = require('./middleware/auth');
+const { createHealthHandler } = require('./routes/health');
 const logger = require('./utils/logger');
 const validateSchema = require('./utils/validate_schema');
 const { createRazorpayWebhookRouter } = require('./routes/razorpayWebhook');
@@ -73,10 +74,15 @@ const startServer = async () => {
   // would count every user against one shared 200-request budget.
   app.set('trust proxy', 1);
 
-  // Health check — responds immediately (no DB, no auth) so the platform's
-  // health check passes before MongoDB finishes connecting.
+  // Health check — responds immediately (no DB call, no auth) so the platform's
+  // health check passes before MongoDB finishes connecting, but answers 503
+  // when Firebase Admin failed to initialise (C-007): with broken auth every
+  // signed-in request fails, so the instance is not healthy.
   // /graphql/health is the path the old Vercel entry answered; kept as an alias.
-  const health = (req, res) => res.json({ status: 'ok', db: mongoose.connection.readyState === 1 ? 'connected' : 'not_connected' });
+  const health = createHealthHandler({
+    dbConnected: () => mongoose.connection.readyState === 1,
+    firebaseStatus: getFirebaseStatus,
+  });
   app.get('/health', health);
   app.get('/graphql/health', health);
 
@@ -171,6 +177,9 @@ const startServer = async () => {
   // Start listening BEFORE connecting to MongoDB so the startup probe passes
   const httpServer = app.listen(port, () => {
     logger.info(`Server listening on port ${port}`);
+    const fb = getFirebaseStatus();
+    const line = `Firebase Admin: ${fb.state} (project ${fb.projectId ?? 'unknown'})`;
+    if (fb.state === 'ok') logger.info(line); else logger.error(line);
   });
 
   // Render sends SIGTERM to the old instance on every deploy. Stop taking new

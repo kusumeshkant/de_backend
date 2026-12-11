@@ -10,6 +10,19 @@ const logger = require('../utils/logger');
 // the worker process. Public resolvers continue to function; protected resolvers
 // return UNAUTHENTICATED GraphQL errors instead of 500s.
 let _firebaseInitFailed = false;
+// Project of the configured credentials (C-007): shown by /health and the
+// startup log so a key from the wrong Firebase project is visible at once.
+// Only the project id, never key material.
+let _firebaseProjectId = null;
+
+/** project_id from the ADC key file, if it can be read; null otherwise. */
+function _projectIdFromKeyFile(file) {
+  try {
+    return JSON.parse(require('fs').readFileSync(file, 'utf8')).project_id || null;
+  } catch {
+    return null;
+  }
+}
 
 if (!admin.apps.length) {
   try {
@@ -18,11 +31,14 @@ if (!admin.apps.length) {
       // Must be a single-line minified JSON — private_key newlines as \n escapes.
       const serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT);
       admin.initializeApp({ credential: admin.credential.cert(serviceAccount) });
-      console.log('[auth] Firebase Admin initialized via FIREBASE_SERVICE_ACCOUNT');
+      _firebaseProjectId = serviceAccount.project_id || null;
+      console.log(`[auth] Firebase Admin initialized via FIREBASE_SERVICE_ACCOUNT (project ${_firebaseProjectId ?? 'unknown'})`);
     } else if (process.env.GOOGLE_APPLICATION_CREDENTIALS) {
       // Local development: file path in env var (set in .env)
       admin.initializeApp({ credential: admin.credential.applicationDefault() });
-      console.log('[auth] Firebase Admin initialized via GOOGLE_APPLICATION_CREDENTIALS');
+      _firebaseProjectId = _projectIdFromKeyFile(process.env.GOOGLE_APPLICATION_CREDENTIALS)
+        || process.env.GOOGLE_CLOUD_PROJECT || null;
+      console.log(`[auth] Firebase Admin initialized via GOOGLE_APPLICATION_CREDENTIALS (project ${_firebaseProjectId ?? 'unknown'})`);
     } else {
       // No credentials found — degrade gracefully instead of crashing.
       // Serverless workers must not call process.exit() during module init.
@@ -118,4 +134,12 @@ async function verifyToken(req) {
   }
 }
 
-module.exports = { verifyToken };
+/**
+ * Firebase Admin state for /health and the startup log (C-007).
+ * @returns {{ state: 'ok'|'init_failed', projectId: string|null }}
+ */
+function getFirebaseStatus() {
+  return { state: _firebaseInitFailed ? 'init_failed' : 'ok', projectId: _firebaseProjectId };
+}
+
+module.exports = { verifyToken, getFirebaseStatus };

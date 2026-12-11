@@ -36,8 +36,20 @@ jobs:
       - run: docker build -t dq-backend:ci .
       - name: Container boots and answers /health
         run: |
-          docker run -d --name dq -p 4000:4000 -e NODE_ENV=production -e MONGO_URI=mongodb://127.0.0.1:1/ci dq-backend:ci
-          for i in $(seq 1 20); do curl -fsS localhost:4000/health && exit 0; sleep 1; done
+          # C-007: /health is 503 while Firebase Admin failed to initialise.
+          # 1) No credentials: the container must still boot and answer 503 init_failed.
+          docker run -d --name dq-nocreds -p 4001:4000 -e NODE_ENV=production -e MONGO_URI=mongodb://127.0.0.1:1/ci dq-backend:ci
+          ok=
+          for i in $(seq 1 20); do
+            code=$(curl -s -o /tmp/h0.json -w '%{http_code}' localhost:4001/health || true)
+            if [ "$code" = 503 ] && grep -q '"firebase":"init_failed"' /tmp/h0.json; then ok=1; cat /tmp/h0.json; echo; break; fi
+            sleep 1
+          done
+          [ -n "$ok" ] || { docker logs dq-nocreds; exit 1; }
+          # 2) A throwaway service account (RSA key generated here, never stored): 200 ok.
+          SA=$(node -e "const {privateKey}=require('crypto').generateKeyPairSync('rsa',{modulusLength:2048,privateKeyEncoding:{type:'pkcs8',format:'pem'},publicKeyEncoding:{type:'spki',format:'pem'}});console.log(JSON.stringify({type:'service_account',project_id:'dq-ci',private_key:privateKey,client_email:'ci@dq-ci.iam.gserviceaccount.com'}))")
+          docker run -d --name dq -p 4000:4000 -e NODE_ENV=production -e MONGO_URI=mongodb://127.0.0.1:1/ci -e FIREBASE_SERVICE_ACCOUNT="$SA" dq-backend:ci
+          for i in $(seq 1 20); do curl -fsS localhost:4000/health | grep '"firebase":"ok"' && exit 0; sleep 1; done
           docker logs dq; exit 1
 
   secret-scan:
