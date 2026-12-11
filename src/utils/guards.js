@@ -15,6 +15,8 @@
  *   2. requireDbUser(context) — verifies user exists in MongoDB
  *   3. requireRole(...)       — verifies the user holds a required role
  *   4. requireStoreOwnership / resolveStoreScope / requireTargetStore — tenancy
+ *   5. POS only: requirePermission(user, storeId, key), then requireDevice(context,
+ *      storeId) for [device] operations (03 header, 19 §4.1.3)
  */
 
 const { GraphQLError } = require('graphql');
@@ -167,7 +169,37 @@ async function assertOrderInScope(user, orderId) {
   }
 }
 
+// ── POS guards (11 §2) ───────────────────────────────────────────────────────
+// Implemented in utils/permissions.js (19 §4.1.1) and re-exported here so every
+// resolver imports guards from one path. Required lazily: permissions.js
+// imports this file, so a top-level require would be circular.
+
+/**
+ * Same store AND a store-operator role. A platform admin passes only on their
+ * own store, or with opts.allowPlatformAdmin.
+ */
+function requireStoreMember(user, storeId, opts) {
+  return require('./permissions').requireStoreMember(user, storeId, opts);
+}
+
+/**
+ * POS permission key for this store (store admin passes; others need
+ * StaffPermission). A platform admin passes only on their own store, or with
+ * opts.allowPlatformAdmin.
+ */
+function requirePermission(user, storeId, key, opts) {
+  return require('./permissions').requirePermission(user, storeId, key, opts);
+}
+
+/** x-dq-device token of an unrevoked device of this store. Returns the Device. */
+function requireDevice(context, storeId) {
+  return require('./permissions').requireDevice(context, storeId);
+}
+
 module.exports = {
+  requireStoreMember,
+  requirePermission,
+  requireDevice,
   requireAuth,
   requireDbUser,
   hasRole,

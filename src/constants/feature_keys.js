@@ -26,6 +26,8 @@ const FEATURE_KEYS = Object.freeze({
   PRIORITY_SUPPORT:             'prioritySupport',
   CUSTOM_BRANDING:              'customBranding',
   EXPORT_DATA:                  'exportData',
+  /** POS counter billing (WP-07). Plan field + seed values follow with the plan work in WP-08. */
+  POS_COUNTER:                  'posCounter',
 });
 
 /**

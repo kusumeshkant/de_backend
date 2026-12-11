@@ -43,6 +43,21 @@ const Roles = Object.freeze({
    */
   PLATFORM_ADMIN: 'platform_admin',
 
+  /**
+   * POS counter roles (11 POS-SEC-001). Held IN ADDITION to STAFF, never
+   * instead of it, exactly like PLATFORM_ADMIN rides on ADMIN:
+   *   - every existing requireRole(user, Roles.STAFF, Roles.ADMIN) guard and the
+   *     staff-app gate in validateAppAccess keep working unchanged;
+   *   - removing someone from the store (inviteService.removeStaff pulls STAFF
+   *     and clears storeId) also ends their POS access, because
+   *     requirePermission demands STAFF for non-admins.
+   * Granted only by the store admin through posRoleService.setPosRole
+   * (WP-08 exposes it); never through the legacy updateUserRole, which
+   * replaces the whole roles array (see NON_SELF_ASSIGNABLE).
+   */
+  CASHIER: 'cashier',
+  MANAGER: 'manager',
+
   // ── Future roles — uncomment and wire up when ready ──────────────────────
   // VENDOR:      'vendor',
   // DELIVERY:    'delivery',
@@ -90,16 +105,25 @@ const RoleHint = Object.freeze({
  */
 const RoleGroups = Object.freeze({
   /** Roles that can manage store operations */
-  STORE_OPERATORS: [Roles.STAFF, Roles.ADMIN],
+  STORE_OPERATORS: [Roles.STAFF, Roles.ADMIN, Roles.CASHIER, Roles.MANAGER],
+
+  /** POS counter roles; each is held together with STAFF (see Roles.CASHIER). */
+  POS_ROLES: [Roles.CASHIER, Roles.MANAGER],
 
   /** Roles that have elevated platform access */
   ELEVATED: [Roles.STAFF, Roles.ADMIN],
 
   /**
-   * Roles that are NEVER self-assignable through the API.
+   * Roles the generic updateUserRole mutation must refuse.
    * Guard any future role-granting mutation against this list.
+   *
+   * PLATFORM_ADMIN: operator-granted only (scripts/grant_platform_admin.js).
+   * CASHIER, MANAGER: updateUserRole sets roles to [role], which would strip
+   * STAFF and lock the person out of the staff app. They are granted only by
+   * the store admin through posRoleService.setPosRole, which adds them
+   * next to STAFF.
    */
-  NON_SELF_ASSIGNABLE: [Roles.PLATFORM_ADMIN],
+  NON_SELF_ASSIGNABLE: [Roles.PLATFORM_ADMIN, Roles.CASHIER, Roles.MANAGER],
 
   /** All defined roles — used for validation and DB enum */
   ALL: Object.values(Roles),

@@ -23,6 +23,19 @@ const userSchema = new mongoose.Schema({
   roles:        { type: [String], enum: RoleGroups.ALL, default: [Roles.CUSTOMER] },
   storeId:      { type: mongoose.Schema.Types.ObjectId, ref: 'Store', default: null },
   created_at:   { type: Date, default: Date.now },
+
+  // ── POS manager PIN (02 §1.3, 11 POS-SEC-006) ───────────────────────────
+  // bcrypt hash of a 4–6 digit PIN, only for manager/admin. select: false so
+  // no ordinary read (context.dbUser, staff lists) ever carries the hash;
+  // approvalService selects it explicitly.
+  managerPinHash: { type: String, select: false },
+  // Wrong-PIN lockout. Counted on the person ENTERING the PIN at the counter
+  // (requestApproval carries no approver id: the PIN identifies the approver).
+  pinFailedCount: { type: Number, default: 0 },
+  pinLockedUntil: { type: Date, default: null },
+  // setManagerPin throttle (a refused PIN hints that a colleague uses it).
+  pinSetAttempts:    { type: Number, default: 0 },
+  pinSetWindowStart: { type: Date, default: null },
 });
 
 // Virtual: primary role for any code that still reads user.role
