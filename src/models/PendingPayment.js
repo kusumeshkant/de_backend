@@ -25,6 +25,10 @@ const pendingPaymentSchema = new mongoose.Schema({
   serverTotal:     { type: Number, required: true }, // grand total actually charged
   amountPaise:     { type: Number },
   discountCode:    { type: String, default: null },
+  // GST engine output for this cart (WP-04, 04 §5.1): version, pricedAt,
+  // scheme, docType, totals (integer paise), taxSummary, warnings. Per-line tax
+  // is on each item. Null on records priced before WP-04 (flat 18% on top).
+  taxQuote:        { type: Object, default: null },
   status:          { type: String, enum: ['pending', 'failed', 'captured', 'consumed'], default: 'pending' },
   razorpayPaymentId: { type: String, default: null },
   capturedAt:      { type: Date, default: null },

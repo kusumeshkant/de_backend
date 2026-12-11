@@ -82,6 +82,10 @@ jest.mock('../src/models/User', () => ({}));
 jest.mock('../src/services/notificationService', () => ({ sendNewOrderToStaff: jest.fn().mockResolvedValue() }));
 jest.mock('../src/utils/logger', () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }));
 jest.mock('../src/services/discountService', () => ({ validateDiscountCode: mockValidateDiscount }));
+jest.mock('../src/models/TaxRule', () => {
+  const { RULES } = require('../src/scripts/migrations/003_seed_tax_rules');
+  return { find: jest.fn((f) => ({ lean: async () => RULES.filter((r) => f.code.$in.includes(r.code)).map((r) => ({ ...r })) })) };
+});
 jest.mock('razorpay', () => jest.fn().mockImplementation(() => ({ orders: { create: mockRzpCreate } })));
 
 process.env.RAZORPAY_KEY_ID = 'rzp_test_unit';
@@ -97,8 +101,8 @@ let rzpSeq = 0;
 beforeEach(() => {
   jest.clearAllMocks();
   mockDb.products.clear(); mockDb.pending.clear(); mockDb.orders.length = 0;
-  mockDb.products.set('RICE', { _id: 'p-rice', barcode: 'RICE', storeId: STORE, name: 'Basmati Rice', price: 249, mrp: 299, stock: 40, isAvailable: true });
-  mockDb.products.set('OIL', { _id: 'p-oil', barcode: 'OIL', storeId: STORE, name: 'Sunflower Oil', price: 189.5, mrp: 199, stock: 2, isAvailable: true });
+  mockDb.products.set('RICE', { _id: 'p-rice', barcode: 'RICE', storeId: STORE, name: 'Basmati Rice', price: 249, mrp: 299, stock: 40, isAvailable: true, taxRuleCode: 'GST_5' });
+  mockDb.products.set('OIL', { _id: 'p-oil', barcode: 'OIL', storeId: STORE, name: 'Sunflower Oil', price: 189.5, mrp: 199, stock: 2, isAvailable: true, taxRuleCode: 'GST_5' });
   mockDb.products.set('GONE', { _id: 'p-gone', barcode: 'GONE', storeId: STORE, name: 'Old', price: 10, stock: 0, isAvailable: false });
   mockRzpCreate.mockImplementation(async ({ amount, currency }) => ({ id: `rzp_order_${++rzpSeq}`, amount, currency }));
 });
@@ -118,9 +122,10 @@ describe('createRazorpayOrderFromCart — server-built line items and totals', (
   it('charges Razorpay exactly the server grand total, and returns the key', async () => {
     const r = await checkout([{ barcode: 'RICE', quantity: 1 }, { barcode: 'OIL', quantity: 1 }]);
     const p = mockDb.pending.get(r.id);
-    // 249 + 189.50 = 438.50; GST 78.93; grand 517.43
-    expect(p).toEqual(expect.objectContaining({ subtotal: 438.5, discountAmount: 0, total: 438.5, tax: 78.93, serverTotal: 517.43, amountPaise: 51743 }));
-    expect(mockRzpCreate).toHaveBeenCalledWith(expect.objectContaining({ amount: 51743, currency: 'INR' }));
+    // WP-04: shelf prices are tax-inclusive. 249 + 189.50 = 438.50 is what is
+    // charged; 5% GST inside it: 11.86 + 9.02 = 20.88; total = 438.50 − 20.88.
+    expect(p).toEqual(expect.objectContaining({ subtotal: 438.5, discountAmount: 0, total: 417.62, tax: 20.88, serverTotal: 438.5, amountPaise: 43850 }));
+    expect(mockRzpCreate).toHaveBeenCalledWith(expect.objectContaining({ amount: 43850, currency: 'INR' }));
     expect(r.keyId).toBe('rzp_test_unit');
   });
 
@@ -153,16 +158,18 @@ describe('createRazorpayOrderFromCart — server-built line items and totals', (
 
 // ── S-7: totals add up, discount recorded ────────────────────────────────────
 describe('S-7 — total + tax = grandTotal, discount recorded', () => {
-  it('discounted order: total is the discounted subtotal and the parts add up exactly', async () => {
+  it('discounted order: the shopper pays the discounted shelf price and the parts add up exactly', async () => {
     mockValidateDiscount.mockResolvedValue({ finalAmount: 448.2, discountAmount: 49.8 }); // 10% off 498
     const r = await checkout([{ barcode: 'RICE', quantity: 2 }], ' save10 ');
     const p = mockDb.pending.get(r.id);
     expect(mockValidateDiscount).toHaveBeenCalledWith({ code: 'SAVE10', storeId: STORE, subtotal: 498 });
-    expect(p).toEqual(expect.objectContaining({ subtotal: 498, discountAmount: 49.8, total: 448.2, tax: 80.68, serverTotal: 528.88, discountCode: 'SAVE10' }));
+    // 498 − 49.80 = 448.20 charged; 5% GST inside it = 21.34.
+    expect(p).toEqual(expect.objectContaining({ subtotal: 498, discountAmount: 49.8, total: 426.86, tax: 21.34, serverTotal: 448.2, amountPaise: 44820, discountCode: 'SAVE10' }));
 
     const order = await pay(r.id);
-    expect(order.total).toBe(448.2);
-    expect(order.tax).toBe(80.68);
+    expect(order.grandTotal).toBe(448.2);
+    expect(order.total).toBe(426.86);
+    expect(order.tax).toBe(21.34);
     expect(order.discountAmount).toBe(49.8);
     expect(Math.round((order.total + order.tax) * 100)).toBe(Math.round(order.grandTotal * 100));
   });
@@ -182,7 +189,7 @@ describe('createOrder — the order is built only from PendingPayment', () => {
     const r = await checkout([{ barcode: 'RICE', quantity: 2 }]);
     const order = await pay(r.id);
     expect(order).toEqual(expect.objectContaining({
-      storeId: STORE, total: 498, tax: 89.64, grandTotal: 587.64, discountAmount: 0, paymentStatus: 'success',
+      storeId: STORE, total: 474.29, tax: 23.71, grandTotal: 498, discountAmount: 0, paymentStatus: 'success',
     }));
     expect(order.items).toEqual([expect.objectContaining({ barcode: 'RICE', name: 'Basmati Rice', price: 249, quantity: 2 })]);
     expect(mockDb.products.get('RICE').stock).toBe(38);
@@ -198,7 +205,7 @@ describe('createOrder — the order is built only from PendingPayment', () => {
     });
     expect(order.storeId).toBe(STORE);
     expect(order.items.map((i) => i.barcode)).toEqual(['RICE']);
-    expect(order.grandTotal).toBe(293.82);
+    expect(order.grandTotal).toBe(249);
     expect(mockDb.products.get('OIL').stock).toBe(2);
   });
 
@@ -224,15 +231,15 @@ describe('createOrder — the order is built only from PendingPayment', () => {
     expect(p).not.toHaveProperty('expiresAt');
   });
 
-  it('honours a pre-A3 pending record (no status/total) with derived totals', async () => {
+  it('honours a pre-A3 pending record (no status/total): order written, tax recorded as 0 (no 1.18 split)', async () => {
     mockDb.pending.set('rzp_legacy', {
       razorpayOrderId: 'rzp_legacy', userId: USER, storeId: STORE, serverTotal: 118,
       items: [{ barcode: 'RICE', name: 'Basmati Rice', price: 100, quantity: 1 }],
     });
     const order = await pay('rzp_legacy');
     expect(order.grandTotal).toBe(118);
-    expect(order.total).toBe(100);
-    expect(order.tax).toBe(18);
+    expect(order.total).toBe(118);
+    expect(order.tax).toBe(0);
   });
 });
 

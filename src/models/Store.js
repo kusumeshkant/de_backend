@@ -24,6 +24,48 @@ const storeSchema = new mongoose.Schema({
   // falls back to an "unclaimed" check for those.
   createdBy: { type: String, default: null },
   created_at: { type: Date, default: Date.now },
+
+  // ── GST profile (WP-04, 02 §1.1) ─────────────────────────────────────────
+  // Filled in by the admin GST profile page. Until then a store is priced as
+  // 'regular' with GST split out of the shelf price (cartQuoteService).
+  legalName:    { type: String, trim: true },
+  tradeName:    { type: String, trim: true },
+  gstin:        { type: String, uppercase: true, trim: true },
+  stateCode:    { type: String, trim: true, match: [/^\d{2}$/, 'stateCode must be the 2-digit GST state code'] },
+  gstScheme:    { type: String, enum: ['regular', 'composition', 'unregistered'], default: 'regular' },
+  aatoBand:     { type: String, enum: ['le5cr', 'gt5cr'], default: 'le5cr' }, // HSN digits on invoices: 4 vs 6
+  addressLines: { type: [String], default: undefined },
+  city:         { type: String, trim: true },
+  pincode:      { type: String, trim: true, match: [/^\d{6}$/, 'pincode must be 6 digits'] },
+  invoiceFooter:{ type: String, maxlength: 300 },
+  returnPolicyDays: { type: Number, default: 7, min: 0 },
+  pos: {
+    enabled:            { type: Boolean, default: false },   // ADR-10
+    roundOff:           { type: String, enum: ['nearest_rupee', 'none'], default: 'nearest_rupee' },
+    allowNegativeStock: { type: Boolean, default: true },    // sales never blocked by a stock count error
+    offlineWarnHours:   { type: Number, default: 24 },
+    offlineBlockHours:  { type: Number, default: 72 },
+    receiptWidthMm:     { type: Number, enum: [58, 80], default: 80 },
+    approvalDiscountPercent: { type: Number, default: 20 },  // above this, manager approval
+    cashVarianceAlertPaise:  { type: Number, default: 50000 }, // ₹500
+  },
+});
+
+// GSTIN must be valid (shape + check character) and agree with stateCode; a
+// store selling on the POS under a GST scheme must have one (02 §1.1).
+const { isValidGstin } = require('../utils/gstin');
+
+storeSchema.pre('validate', function checkGstProfile(next) {
+  if (this.gstin === '') this.gstin = undefined;
+  if (this.gstin) {
+    if (!isValidGstin(this.gstin)) return next(new Error('GSTIN is not valid'));
+    const fromGstin = this.gstin.slice(0, 2);
+    if (!this.stateCode) this.stateCode = fromGstin;
+    else if (this.stateCode !== fromGstin) return next(new Error(`stateCode ${this.stateCode} does not match the GSTIN (${fromGstin})`));
+  } else if (this.gstScheme !== 'unregistered' && this.pos && this.pos.enabled) {
+    return next(new Error('A GSTIN is required to use the POS unless the store is unregistered'));
+  }
+  return next();
 });
 
 // Geospatial index — required for nearbyStores at scale

@@ -2,8 +2,7 @@ const Razorpay = require('razorpay');
 const crypto = require('crypto');
 const { GraphQLError } = require('graphql');
 const PendingPayment = require('../models/PendingPayment');
-const Product = require('../models/Product');
-const { validateDiscountCode } = require('./discountService');
+const { quoteCart } = require('./cartQuoteService');
 
 // Lazy-initialized so CF Workers secrets (injected via env, not process.env)
 // are available before the first call. setEnv() is called in worker.js.
@@ -41,17 +40,15 @@ async function createRazorpayOrderForAmount(amount) {
 
 // ── Cart payments — everything is server-computed from the live catalogue ─────
 // The client sends only barcodes and quantities. The server validates them,
-// builds the line items from the catalogue (name and price included), computes
-// subtotal → discount → GST → grand total, creates the Razorpay order for that
-// amount, and stores ALL of it in a PendingPayment. createOrder later builds the
-// Order from that record alone (A3) — nothing the client sends is trusted.
+// builds the line items from the catalogue (name and price included), prices
+// the cart through the GST engine (cartQuoteService: shelf prices are
+// tax-inclusive, GST is split out per line, never added on top — WP-04),
+// creates the Razorpay order for the engine's grand total, and stores ALL of it
+// in a PendingPayment. createOrder later builds the Order from that record
+// alone (A3) — nothing the client sends is trusted.
 
 const MAX_CART_LINES = 50;
 const MAX_LINE_QUANTITY = 99;
-const GST_RATE = 0.18;
-
-const toPaise = (rupees) => Math.round(rupees * 100);
-const toRupees = (paise) => paise / 100;
 
 function badInput(message, code = 'BAD_USER_INPUT') {
   return new GraphQLError(message, { extensions: { code } });
@@ -97,49 +94,9 @@ function normaliseCart(items) {
 
 async function createRazorpayOrderFromCart({ userId, storeId, items, discountCode = null }) {
   const lines = normaliseCart(items);
-
-  // Build line items from the catalogue. Unavailable (soft-deleted) products and
-  // insufficient stock are rejected here, before the customer is asked to pay.
-  const serverItems = [];
-  let subtotalPaise = 0;
-  for (const [barcode, { quantity, entryMethod }] of lines) {
-    const product = await Product.findOne({ barcode, storeId, isAvailable: { $ne: false } });
-    if (!product) {
-      throw badInput(`Product not found or no longer available: ${barcode}`, 'PRODUCT_UNAVAILABLE');
-    }
-    if ((product.stock ?? 0) < quantity) {
-      throw badInput(`Only ${product.stock ?? 0} left of ${product.name}`, 'OUT_OF_STOCK');
-    }
-    const pricePaise = toPaise(product.price);
-    subtotalPaise += pricePaise * quantity;
-    serverItems.push({
-      barcode,
-      name: product.name,
-      mrp: product.mrp ?? product.price,
-      price: toRupees(pricePaise),
-      quantity,
-      sku: product.sku ?? undefined,
-      description: product.description ?? undefined,
-      // Catalogue snapshot for exit staff, plus the client's entry hint.
-      color: product.color || undefined,
-      size: product.size?.garment || product.size?.actual || undefined,
-      entryMethod,
-    });
-  }
-
-  // Server-validated discount on the subtotal.
-  let discountedPaise = subtotalPaise;
   const code = discountCode ? discountCode.trim().toUpperCase() : null;
-  if (code) {
-    const discount = await validateDiscountCode({ code, storeId, subtotal: toRupees(subtotalPaise) });
-    discountedPaise = Math.min(subtotalPaise, Math.max(0, toPaise(discount.finalAmount)));
-  }
-
-  // 18% GST on the discounted subtotal, all in whole paise so that
-  // total + tax === grandTotal exactly (S-7).
-  const taxPaise = Math.round(discountedPaise * GST_RATE);
-  const grandPaise = discountedPaise + taxPaise;
-  if (grandPaise < 100) throw badInput('Order total must be at least ₹1');
+  const { items: serverItems, quote, legacy } = await quoteCart({ storeId, lines, discountCode: code, at: new Date() });
+  const grandPaise = legacy.amountPaise;
 
   const rzpOrder = await getRazorpay().orders.create({
     amount: grandPaise,
@@ -153,13 +110,14 @@ async function createRazorpayOrderFromCart({ userId, storeId, items, discountCod
     userId,
     storeId,
     items: serverItems,
-    subtotal: toRupees(subtotalPaise),
-    discountAmount: toRupees(subtotalPaise - discountedPaise),
-    total: toRupees(discountedPaise),
-    tax: toRupees(taxPaise),
-    serverTotal: toRupees(grandPaise),
+    subtotal: legacy.subtotal,
+    discountAmount: legacy.discountAmount,
+    total: legacy.total,
+    tax: legacy.tax,
+    serverTotal: legacy.serverTotal,
     amountPaise: grandPaise,
     discountCode: code,
+    taxQuote: quote,
   });
 
   return {
