@@ -39,17 +39,20 @@ async function getPendingForUser(razorpayOrderId, userId) {
 }
 
 // Line items and totals for the order, taken ONLY from the PendingPayment.
-// Records created before A3 (in flight across the deploy) carry no total/tax
-// and client-supplied items; they are honoured with totals derived from the
-// server-charged amount so a customer who already paid still gets an order.
+// From WP-04 the record carries the tax engine's output: per-line GST on each
+// item and the bill-level quote (taxQuote), copied to the Order unchanged.
+// Records priced before WP-04 carry total/tax from the old flat 18% and are
+// copied as they are. A record with no tax figures at all (none should remain:
+// pre-A3 records expired long ago) still becomes an order, so a customer who
+// paid is never refused; its tax is recorded as 0 and the case is logged.
 function _orderValuesFrom(pending) {
   const grandTotal = pending.serverTotal;
+  const taxQuote = pending.taxQuote ?? null;
   if (typeof pending.total === 'number' && typeof pending.tax === 'number') {
-    return { items: pending.items, total: pending.total, tax: pending.tax, discountAmount: pending.discountAmount ?? 0, grandTotal };
+    return { items: pending.items, total: pending.total, tax: pending.tax, discountAmount: pending.discountAmount ?? 0, grandTotal, taxQuote };
   }
-  const grandPaise = Math.round(grandTotal * 100);
-  const totalPaise = Math.round(grandPaise / 1.18);
-  return { items: pending.items, total: totalPaise / 100, tax: (grandPaise - totalPaise) / 100, discountAmount: 0, grandTotal };
+  logger.error(`[orderService] PendingPayment ${pending.razorpayOrderId} has no tax figures; order recorded with tax 0`);
+  return { items: pending.items, total: grandTotal, tax: 0, discountAmount: pending.discountAmount ?? 0, grandTotal, taxQuote };
 }
 
 /**
@@ -103,7 +106,7 @@ async function createOrder({ userId, razorpayOrderId, razorpayPaymentId, razorpa
  */
 async function _buildOrderFromPending(pending, { userId, razorpayOrderId, razorpayPaymentId, razorpaySignature = null }) {
   const storeId = pending.storeId;
-  const { items, total, tax, discountAmount, grandTotal } = _orderValuesFrom(pending);
+  const { items, total, tax, discountAmount, grandTotal, taxQuote } = _orderValuesFrom(pending);
 
   const order = new Order({
     user: userId,
@@ -113,6 +116,7 @@ async function _buildOrderFromPending(pending, { userId, razorpayOrderId, razorp
     tax,
     discountAmount,
     grandTotal,
+    taxQuote,
     status: 'pending',
     razorpayOrderId,
     razorpayPaymentId,

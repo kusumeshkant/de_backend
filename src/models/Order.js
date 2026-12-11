@@ -14,6 +14,22 @@ const orderItemSchema = new mongoose.Schema({
   // How the customer added the line. A client-supplied hint for exit staff
   // (typed barcodes deserve a closer look) — never used for pricing or access.
   entryMethod: { type: String, enum: ['scan', 'manual'], default: 'scan' },
+  // Per-line GST from the tax engine (WP-04), integer paise. price above is the
+  // tax-inclusive shelf price; lineTotalPaise = price × quantity − discountPaise
+  // = taxablePaise + taxPaise. Absent on orders placed before WP-04, whose tax
+  // was a flat 18% added on top (Order.tax only, no per-line split).
+  hsn: { type: String },
+  taxRuleCode: { type: String },
+  ratePercent: { type: Number },
+  cessPercent: { type: Number },
+  discountPaise: { type: Number },
+  lineTotalPaise: { type: Number },
+  taxablePaise: { type: Number },
+  cgstPaise: { type: Number },
+  sgstPaise: { type: Number },
+  igstPaise: { type: Number },
+  cessPaise: { type: Number },
+  taxPaise: { type: Number },
 });
 
 const staffActionSchema = new mongoose.Schema({
@@ -43,8 +59,14 @@ const orderSchema = new mongoose.Schema({
   user: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
   storeId: { type: mongoose.Schema.Types.ObjectId, ref: 'Store' },
   items: [orderItemSchema],
-  total: { type: Number, required: true },        // discounted subtotal (S-7: total + tax = grandTotal)
+  // S-7: total + tax = grandTotal on every order. Before WP-04 `total` was the
+  // discounted subtotal and tax (18%) was added on top; from WP-04 grandTotal is
+  // the shelf price paid, tax is split out of it and total = grandTotal − tax.
+  total: { type: Number, required: true },
   tax: { type: Number, required: true },
+  // GST engine output the order was priced with (WP-04): version, docType,
+  // totals (paise), taxSummary, warnings. Null on orders before WP-04.
+  taxQuote: { type: Object, default: null },
   grandTotal: { type: Number, required: true },
   discountAmount: { type: Number, default: 0 },
   status: {

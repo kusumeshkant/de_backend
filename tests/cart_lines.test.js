@@ -38,6 +38,10 @@ jest.mock('../src/models/User', () => ({}));
 jest.mock('../src/services/notificationService', () => ({ sendNewOrderToStaff: jest.fn().mockResolvedValue() }));
 jest.mock('../src/utils/logger', () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }));
 jest.mock('../src/services/discountService', () => ({ validateDiscountCode: jest.fn() }));
+jest.mock('../src/models/TaxRule', () => {
+  const { RULES } = require('../src/scripts/migrations/003_seed_tax_rules');
+  return { find: jest.fn((f) => ({ lean: async () => RULES.filter((r) => f.code.$in.includes(r.code)).map((r) => ({ ...r })) })) };
+});
 jest.mock('razorpay', () => jest.fn().mockImplementation(() => ({ orders: { create: mockRzpCreate } })));
 
 process.env.RAZORPAY_KEY_ID = 'rzp_test_unit';
@@ -52,10 +56,10 @@ beforeEach(() => {
   mockDb.products.clear(); mockDb.pending.clear(); mockDb.orders.length = 0;
   mockDb.products.set('SHIRT', {
     barcode: 'SHIRT', storeId: STORE, name: 'Slim Fit Shirt', price: 999, mrp: 1299, stock: 10,
-    color: 'Navy', size: { garment: 'M', actual: 'L' },
+    color: 'Navy', size: { garment: 'M', actual: 'L' }, taxRuleCode: 'APPAREL_SLAB_2500',
   });
-  mockDb.products.set('SOCKS', { barcode: 'SOCKS', storeId: STORE, name: 'Socks', price: 199, mrp: 199, stock: 10, size: { actual: 'Free' } });
-  mockDb.products.set('BAG', { barcode: 'BAG', storeId: STORE, name: 'Bag', price: 49, stock: 10 });
+  mockDb.products.set('SOCKS', { barcode: 'SOCKS', storeId: STORE, name: 'Socks', price: 199, mrp: 199, stock: 10, size: { actual: 'Free' }, taxRuleCode: 'APPAREL_SLAB_2500' });
+  mockDb.products.set('BAG', { barcode: 'BAG', storeId: STORE, name: 'Bag', price: 49, stock: 10, taxRuleCode: 'GST_18' });
   mockRzpCreate.mockImplementation(async ({ amount, currency }) => ({ id: `rzp_${++seq}`, amount, currency }));
 });
 
