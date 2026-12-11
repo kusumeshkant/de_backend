@@ -12,7 +12,8 @@
  *                      inside its own transaction
  *
  * The PIN identifies the approver (requestApproval carries no approver id, 03
- * §4.1), so PINs are unique among the store's managers and admins. Wrong PINs
+ * §4.1), so PINs are unique among the store's managers and admins (setManagerPin
+ * hides which refusal it was, throttles and audits, see there). Wrong PINs
  * count against the person ENTERING them (02 §1.3 puts pinFailedCount on User):
  * 5 wrong → PIN entry locked 15 min for that person. Every attempt is audited.
  *
@@ -78,25 +79,69 @@ async function pinHolders(storeId) {
   return rows.filter((u) => canApprove(u, storeId));
 }
 
+/** One answer for every refusal of a well-formed PIN: never says WHY (taken vs. weak). */
+const PIN_UNAVAILABLE = 'This PIN cannot be used. Choose a different one.';
+
+/**
+ * Counts one setManagerPin attempt in the person's hourly window.
+ * @returns {Promise<{allowed: boolean, retryAfterS: number}>}
+ */
+async function takeSetPinAttempt(userId) {
+  const now = Date.now();
+  const windowStartedBefore = new Date(now - POS_SECURITY.PIN_SET_WINDOW_MS);
+  // A new window when there is none or the old one has ended.
+  await User.updateOne(
+    { _id: userId, $or: [{ pinSetWindowStart: null }, { pinSetWindowStart: { $lt: windowStartedBefore } }] },
+    { $set: { pinSetWindowStart: new Date(now), pinSetAttempts: 0 } },
+  );
+  const after = await User.findOneAndUpdate({ _id: userId }, { $inc: { pinSetAttempts: 1 } }, { new: true });
+  const used = after?.pinSetAttempts ?? 1;
+  const start = after?.pinSetWindowStart ? new Date(after.pinSetWindowStart).getTime() : now;
+  return {
+    allowed: used <= POS_SECURITY.PIN_SET_MAX_ATTEMPTS,
+    retryAfterS: Math.max(1, Math.ceil((start + POS_SECURITY.PIN_SET_WINDOW_MS - now) / 1000)),
+  };
+}
+
 /**
  * Manager/admin sets (or changes) their own PIN.
+ *
+ * PINs are unique among the store's approvers (the PIN names the approver), so
+ * a refusal could hint that a colleague uses that PIN. Defences (founder, be#9
+ * review): one generic message for "too easy" and "in use"; at most
+ * PIN_SET_MAX_ATTEMPTS tries per hour per person (RATE_LIMITED after); every
+ * attempt is audited (pin.set / pin.set_refused with the internal reason, never
+ * the PIN); every holder's hash is compared, without stopping at a match, so
+ * timing does not tell either.
+ *
  * @returns {Promise<true>}
  */
 async function setManagerPin({ user, pin }) {
   if (!user?.storeId || !canApprove(user, user.storeId)) {
     throw gqlError('Only a manager or admin of a store can set an approval PIN', 'FORBIDDEN');
   }
-  if (!isValidPinFormat(pin)) {
-    throw badInput(`PIN must be ${POS_SECURITY.PIN_MIN_LENGTH}–${POS_SECURITY.PIN_MAX_LENGTH} digits`);
+  const refused = async (reason, error) => {
+    await auditService.record({ storeId: user.storeId, action: AUDIT_ACTION.PIN_SET_REFUSED, actor: user, data: { reason } });
+    throw error;
+  };
+
+  const { allowed, retryAfterS } = await takeSetPinAttempt(user._id);
+  if (!allowed) {
+    await refused('throttled', gqlError('Too many PIN changes. Try again later.', POS_ERROR.RATE_LIMITED, { retryAfterS }));
   }
-  if (isTrivialPin(pin)) throw badInput('This PIN is too easy to guess. Choose another.');
+  if (!isValidPinFormat(pin)) {
+    await refused('format', badInput(`PIN must be ${POS_SECURITY.PIN_MIN_LENGTH}–${POS_SECURITY.PIN_MAX_LENGTH} digits`));
+  }
 
   const others = (await pinHolders(user.storeId)).filter((u) => !sameId(u._id, user._id));
+  let taken = false;
   for (const other of others) {
-    if (await bcrypt.compare(pin, other.managerPinHash)) {
-      throw badInput('This PIN is not available. Choose another.');
-    }
+    // eslint-disable-next-line no-await-in-loop -- deliberately all of them (timing)
+    if (await bcrypt.compare(pin, other.managerPinHash)) taken = true;
   }
+  if (taken) await refused('unavailable', badInput(PIN_UNAVAILABLE));
+  if (isTrivialPin(pin)) await refused('weak', badInput(PIN_UNAVAILABLE));
+
   const managerPinHash = await bcrypt.hash(pin, POS_SECURITY.PIN_BCRYPT_COST);
   await User.updateOne({ _id: user._id }, { $set: { managerPinHash } });
   await auditService.record({ storeId: user.storeId, action: AUDIT_ACTION.PIN_SET, actor: user });

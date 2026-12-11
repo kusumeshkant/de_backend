@@ -41,21 +41,22 @@ const ACTORS = {
 
 const Y = true;
 const N = false;
-// 11 §3, columns: customer, staff, cashier, manager, admin (A), admin of B, platform admin
+// 11 §3, columns: customer, staff, cashier, manager, admin (A), admin of B, platform admin.
+// Platform admin (no store of their own) is DENIED by default (founder, be#9 review).
 const EXPECTED = {
-  canBill:                 [N, N, Y, Y, Y, N, Y],
-  canVoid:                 [N, N, N, Y, Y, N, Y],
-  canReturn:               [N, N, Y, Y, Y, N, Y],
-  canReturnWithoutInvoice: [N, N, N, Y, Y, N, Y],
-  canPriceOverride:        [N, N, N, Y, Y, N, Y],
-  canOpenDrawer:           [N, N, Y, Y, Y, N, Y],
-  canCloseShift:           [N, N, Y, Y, Y, N, Y],
-  canAdjustStock:          [N, N, N, Y, Y, N, Y],
-  canPurchase:             [N, N, N, Y, Y, N, Y],
-  canViewReports:          [N, N, Y, Y, Y, N, Y],
-  canExport:               [N, N, N, N, Y, N, Y],
-  canManageCustomers:      [N, N, Y, Y, Y, N, Y],
-  canGiveCredit:           [N, N, N, Y, Y, N, Y],
+  canBill:                 [N, N, Y, Y, Y, N, N],
+  canVoid:                 [N, N, N, Y, Y, N, N],
+  canReturn:               [N, N, Y, Y, Y, N, N],
+  canReturnWithoutInvoice: [N, N, N, Y, Y, N, N],
+  canPriceOverride:        [N, N, N, Y, Y, N, N],
+  canOpenDrawer:           [N, N, Y, Y, Y, N, N],
+  canCloseShift:           [N, N, Y, Y, Y, N, N],
+  canAdjustStock:          [N, N, N, Y, Y, N, N],
+  canPurchase:             [N, N, N, Y, Y, N, N],
+  canViewReports:          [N, N, Y, Y, Y, N, N],
+  canExport:               [N, N, N, N, Y, N, N],
+  canManageCustomers:      [N, N, Y, Y, Y, N, N],
+  canGiveCredit:           [N, N, N, Y, Y, N, N],
 };
 const ACTOR_ORDER = ['customer', 'staff', 'cashier', 'manager', 'admin', 'otherAdmin', 'platformAdmin'];
 
@@ -129,6 +130,31 @@ describe('requirePermission: edge cases', () => {
       .rejects.toThrow("unknown POS permission 'canBil'");
   });
 
+  test('platform admin on a store that is not theirs: refused, hint PLATFORM_ADMIN_NOT_STORE_OPERATOR, no lookup', async () => {
+    StaffPermission.findOne.mockClear();
+    await expect(guards.requirePermission(ACTORS.platformAdmin, STORE_A, 'canBill'))
+      .rejects.toMatchObject({ extensions: { code: 'FORBIDDEN', hint: 'PLATFORM_ADMIN_NOT_STORE_OPERATOR', permission: 'canBill' } });
+    expect(StaffPermission.findOne).not.toHaveBeenCalled();
+  });
+
+  test('platform admin passes only with an explicit opt-in', async () => {
+    await expect(guards.requirePermission(ACTORS.platformAdmin, STORE_A, 'canExport', { allowPlatformAdmin: true }))
+      .resolves.toBeUndefined();
+  });
+
+  test('platform admin who is the admin of THIS store passes as its admin', async () => {
+    const ownStore = { ...ACTORS.platformAdmin, storeId: STORE_A };
+    await expect(guards.requirePermission(ownStore, STORE_A, 'canVoid')).resolves.toBeUndefined();
+    await expect(guards.requirePermission(ownStore, STORE_B, 'canVoid')).rejects.toMatchObject({ extensions: { code: 'FORBIDDEN' } });
+  });
+
+  test('the opt-in does not widen anyone else', async () => {
+    await expect(guards.requirePermission(ACTORS.otherAdmin, STORE_A, 'canBill', { allowPlatformAdmin: true }))
+      .rejects.toMatchObject({ extensions: { code: 'FORBIDDEN' } });
+    await expect(guards.requirePermission(ACTORS.staff, STORE_A, 'canBill', { allowPlatformAdmin: true }))
+      .rejects.toMatchObject({ extensions: { code: 'FORBIDDEN' } });
+  });
+
   test('store-less non-platform user gets NO_STORE_LINKED', async () => {
     await expect(guards.requirePermission(ACTORS.customer, STORE_A, 'canBill'))
       .rejects.toMatchObject({ extensions: { code: 'FORBIDDEN', hint: 'NO_STORE_LINKED' } });
@@ -141,7 +167,7 @@ describe('requireStoreMember', () => {
     ['cashier', STORE_A, true],
     ['manager', STORE_A, true],
     ['admin', STORE_A, true],
-    ['platformAdmin', STORE_A, true],
+    ['platformAdmin', STORE_A, false],
     ['customer', STORE_A, false],
     ['otherAdmin', STORE_A, false],
     ['cashier', STORE_B, false],
@@ -149,6 +175,11 @@ describe('requireStoreMember', () => {
     const run = () => guards.requireStoreMember(ACTORS[actor], store);
     if (allowed) expect(run).not.toThrow();
     else expect(run).toThrow(expect.objectContaining({ extensions: expect.objectContaining({ code: 'FORBIDDEN' }) }));
+  });
+
+  test('platform admin: own store or explicit opt-in only', () => {
+    expect(() => guards.requireStoreMember({ ...ACTORS.platformAdmin, storeId: STORE_A }, STORE_A)).not.toThrow();
+    expect(() => guards.requireStoreMember(ACTORS.platformAdmin, STORE_A, { allowPlatformAdmin: true })).not.toThrow();
   });
 
   test('a customer account that still carries a storeId is refused', () => {

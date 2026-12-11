@@ -106,12 +106,27 @@ function forbidden(message, extra = {}) {
 }
 
 /**
+ * A DQ platform admin reaching into a store that is not their own does NOT get
+ * store operations by default (founder, be#9 review): POS actions create legal
+ * and money records in the merchant's name. A caller opts in explicitly for
+ * the few support operations that need it. A platform admin acting on their
+ * OWN store is that store's admin and is unaffected.
+ */
+function denyPlatformReach(user, storeId, allowPlatformAdmin, message, extra = {}) {
+  if (allowPlatformAdmin || !guards.isPlatformAdmin(user)) return;
+  if (user.storeId && String(user.storeId) === String(storeId)) return;
+  logger.warn(`POS platform-admin reach denied: user=${user._id} store=${storeId}`);
+  throw forbidden(message, { hint: 'PLATFORM_ADMIN_NOT_STORE_OPERATOR', ...extra });
+}
+
+/**
  * Tenancy + "works at this store": the user belongs to storeId (or is a
  * platform admin) AND holds a store-operator role. Customers never pass, even
  * if a stale storeId were left on their account.
  */
-function requireStoreMember(user, storeId) {
+function requireStoreMember(user, storeId, { allowPlatformAdmin = false } = {}) {
   guards.requireStoreOwnership(user, storeId);
+  denyPlatformReach(user, storeId, allowPlatformAdmin, 'This operation is for store staff only');
   if (!guards.hasRole(user, ...RoleGroups.STORE_OPERATORS)) {
     throw forbidden('This operation is for store staff only');
   }
@@ -120,6 +135,8 @@ function requireStoreMember(user, storeId) {
 /**
  * POS permission check (11 POS-SEC-003). Call after requireTargetStore.
  *   - tenancy: same store, or platform admin (requireStoreOwnership);
+ *   - platform admin on a store that is not theirs: DENIED unless the caller
+ *     passes { allowPlatformAdmin: true };
  *   - admin of the store: passes every key;
  *   - everyone else: must hold STAFF (cashier/manager ride on it, so removing
  *     someone from the store ends POS access) and an ACTIVE StaffPermission
@@ -127,9 +144,10 @@ function requireStoreMember(user, storeId) {
  * Throws a plain Error for an unknown key: a typo must fail loudly in tests,
  * not quietly deny in production.
  */
-async function requirePermission(user, storeId, key) {
+async function requirePermission(user, storeId, key, { allowPlatformAdmin = false } = {}) {
   if (!isPosPermissionKey(key)) throw new Error(`requirePermission: unknown POS permission '${key}'`);
   guards.requireStoreOwnership(user, storeId);
+  denyPlatformReach(user, storeId, allowPlatformAdmin, `Missing permission: ${key}`, { permission: key });
   if (guards.hasRole(user, Roles.ADMIN)) return;
   if (!guards.hasRole(user, Roles.STAFF)) {
     throw forbidden(`Missing permission: ${key}`, { permission: key });

@@ -64,6 +64,9 @@ const POS_SECURITY = Object.freeze({
   PIN_BCRYPT_COST:          10,
   PIN_MAX_FAILURES:         5,
   PIN_LOCK_MS:              15 * 60 * 1000,
+  /** setManagerPin: at most 5 tries per person per hour (PINs are unique per store, so a refusal is a hint). */
+  PIN_SET_MAX_ATTEMPTS:     5,
+  PIN_SET_WINDOW_MS:        60 * 60 * 1000,
   APPROVAL_GRANT_TTL_MS:    5 * 60 * 1000,
   /** Grants are deleted by TTL this long after expiresAt (02 §2.14). */
   APPROVAL_GRANT_KEEP_S:    24 * 60 * 60,
@@ -80,6 +83,8 @@ const AUDIT_ACTION = Object.freeze({
   APPROVAL_DENIED:      'approval.denied',
   APPROVAL_USED:        'approval.used',
   PIN_SET:              'pin.set',
+  PIN_SET_REFUSED:      'pin.set_refused',
+  STAFF_REMOVED:        'staff.removed',
   PERMISSION_CHANGE:    'permission.change',
   ROLE_CHANGE:          'role.change',
 });

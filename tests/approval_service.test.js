@@ -93,12 +93,67 @@ describe('setManagerPin', () => {
     await expect(approvalService.setManagerPin({ user: users.manager2, pin })).rejects.toMatchObject({ extensions: { code: 'BAD_USER_INPUT' } });
   });
 
-  test.each([['0000'], ['1234'], ['98765'], ['111111']])('trivial PIN %s refused', async (pin) => {
-    await expect(approvalService.setManagerPin({ user: users.manager2, pin })).rejects.toThrow('too easy');
+  test.each([['0000'], ['1234'], ['98765'], ['111111']])('trivial PIN %s refused with the generic message', async (pin) => {
+    await expect(approvalService.setManagerPin({ user: users.manager2, pin }))
+      .rejects.toMatchObject({ message: 'This PIN cannot be used. Choose a different one.', extensions: { code: 'BAD_USER_INPUT' } });
   });
 
-  test('a PIN already used by another manager of the store is refused (the PIN names the approver)', async () => {
-    await expect(approvalService.setManagerPin({ user: users.manager2, pin: '4826' })).rejects.toThrow('not available');
+  test('a PIN used by a colleague gets EXACTLY the same answer as a weak PIN (no hint whose it is)', async () => {
+    const taken = await approvalService.setManagerPin({ user: users.manager2, pin: '4826' }).catch((e) => e);
+    const weak = await approvalService.setManagerPin({ user: users.manager2, pin: '1234' }).catch((e) => e);
+    expect(taken.message).toBe(weak.message);
+    expect(taken.extensions).toEqual(weak.extensions);
+    expect(User.rows.find((u) => u._id === 'u-manager2').managerPinHash).toBeUndefined();
+  });
+
+  test('every holder is compared even after a match (no timing hint)', async () => {
+    User.rows.find((u) => u._id === 'u-admin').managerPinHash = await bcrypt.hash('9157', 4);
+    const spy = jest.spyOn(bcrypt, 'compare');
+    await approvalService.setManagerPin({ user: users.manager2, pin: '4826' }).catch(() => {});
+    expect(spy).toHaveBeenCalledTimes(2);       // manager + admin of A, not stopping at the first
+    spy.mockRestore();
+  });
+
+  test('every attempt is audited, with the internal reason and never the PIN', async () => {
+    await approvalService.setManagerPin({ user: users.manager2, pin: '4826' }).catch(() => {});
+    await approvalService.setManagerPin({ user: users.manager2, pin: '1234' }).catch(() => {});
+    await approvalService.setManagerPin({ user: users.manager2, pin: '12a' }).catch(() => {});
+    await approvalService.setManagerPin({ user: users.manager2, pin: '2580' });
+    expect(AuditEvent.rows.map((r) => [r.action, r.data?.reason ?? null, r.actorId])).toEqual([
+      ['pin.set_refused', 'unavailable', 'u-manager2'],
+      ['pin.set_refused', 'weak', 'u-manager2'],
+      ['pin.set_refused', 'format', 'u-manager2'],
+      ['pin.set', null, 'u-manager2'],
+    ]);
+    const dump = JSON.stringify(AuditEvent.rows);
+    ['4826', '1234', '12a', '2580'].forEach((pin) => expect(dump).not.toContain(`"${pin}"`));
+    await expect(auditService.verifyChain(STORE_A)).resolves.toMatchObject({ ok: true, count: 4 });
+  });
+
+  test('throttle: 5 attempts per hour per person (successes count too), then RATE_LIMITED, audited', async () => {
+    for (const pin of ['4826', '1111', '12a', '2580', '3691']) {
+      await approvalService.setManagerPin({ user: users.manager2, pin }).catch(() => {});
+    }
+    const sixth = await approvalService.setManagerPin({ user: users.manager2, pin: '7408' }).catch((e) => e);
+    expect(sixth.extensions).toMatchObject({ code: 'RATE_LIMITED' });
+    expect(sixth.extensions.retryAfterS).toBeGreaterThan(3500);
+    expect(sixth.extensions.retryAfterS).toBeLessThanOrEqual(3600);
+    expect(AuditEvent.rows.at(-1)).toMatchObject({ action: 'pin.set_refused', data: { reason: 'throttled' } });
+    // a throttled attempt does not even look at the PIN: a colleague's PIN gets the same RATE_LIMITED
+    await expect(approvalService.setManagerPin({ user: users.manager2, pin: '4826' }))
+      .rejects.toMatchObject({ extensions: { code: 'RATE_LIMITED' } });
+  });
+
+  test('throttle is per person: another manager is unaffected', async () => {
+    for (let i = 0; i < 6; i += 1) await approvalService.setManagerPin({ user: users.manager2, pin: '12a' }).catch(() => {});
+    await expect(approvalService.setManagerPin({ user: users.manager, pin: '3691' })).resolves.toBe(true);
+  });
+
+  test('throttle window ends after an hour', async () => {
+    for (let i = 0; i < 6; i += 1) await approvalService.setManagerPin({ user: users.manager2, pin: '12a' }).catch(() => {});
+    User.rows.find((u) => u._id === 'u-manager2').pinSetWindowStart = new Date(Date.now() - POS_SECURITY.PIN_SET_WINDOW_MS - 1000);
+    await expect(approvalService.setManagerPin({ user: users.manager2, pin: '2580' })).resolves.toBe(true);
+    expect(User.rows.find((u) => u._id === 'u-manager2').pinSetAttempts).toBe(1);
   });
 
   test('the same PIN in another store is fine; re-setting your own PIN is fine', async () => {

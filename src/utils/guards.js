@@ -174,14 +174,21 @@ async function assertOrderInScope(user, orderId) {
 // resolver imports guards from one path. Required lazily: permissions.js
 // imports this file, so a top-level require would be circular.
 
-/** Same store (or platform admin) AND a store-operator role. */
-function requireStoreMember(user, storeId) {
-  return require('./permissions').requireStoreMember(user, storeId);
+/**
+ * Same store AND a store-operator role. A platform admin passes only on their
+ * own store, or with opts.allowPlatformAdmin.
+ */
+function requireStoreMember(user, storeId, opts) {
+  return require('./permissions').requireStoreMember(user, storeId, opts);
 }
 
-/** POS permission key for this store (admin passes; others need StaffPermission). */
-function requirePermission(user, storeId, key) {
-  return require('./permissions').requirePermission(user, storeId, key);
+/**
+ * POS permission key for this store (store admin passes; others need
+ * StaffPermission). A platform admin passes only on their own store, or with
+ * opts.allowPlatformAdmin.
+ */
+function requirePermission(user, storeId, key, opts) {
+  return require('./permissions').requirePermission(user, storeId, key, opts);
 }
 
 /** x-dq-device token of an unrevoked device of this store. Returns the Device. */

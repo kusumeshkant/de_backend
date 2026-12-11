@@ -3,6 +3,27 @@ const { Resend } = require('resend');
 const StaffInvite = require('../models/StaffInvite');
 const User = require('../models/User');
 const { Roles, RoleGroups } = require('../constants/roles');
+const StaffPermission = require('../models/StaffPermission');
+const { POS_PERMISSION_KEYS } = require('../utils/permissions');
+const { AUDIT_ACTION } = require('../constants/pos');
+const logger = require('../utils/logger');
+
+/**
+ * Every grant on StaffPermission set to "none" (POS keys, discount, product,
+ * bulk upload). Used on removal so nothing comes back on a re-invite: the
+ * discount-approval flow later upserts the same (staff, store) document with
+ * isActive: true, which would otherwise revive old keys.
+ */
+const REVOKE_ALL_GRANTS = Object.freeze({
+  isActive: false,
+  canDiscount: false,
+  maxDiscountPercent: 0,
+  canEditProductInfo: false,
+  canAddProduct: false,
+  canDeleteProduct: false,
+  canBulkUploadProducts: false,
+  ...Object.fromEntries(POS_PERMISSION_KEYS.map((k) => [k, false])),
+});
 
 // ── Invite code generator ─────────────────────────────────────────────────────
 // Format: DQ-XXXX-XXXX (e.g. DQ-A3FX-9K2M) — easy to read, easy to type
@@ -173,12 +194,41 @@ async function getStoreStaff(storeId) {
   return User.find({ storeId, roles: { $in: RoleGroups.STORE_OPERATORS } }).sort({ name: 1 });
 }
 
+/**
+ * Remove someone from their store. Keeps the customer role.
+ *
+ * Order matters: permissions are revoked BEFORE the user document changes, so
+ * a failure half-way leaves a staff member with no rights (never a removed
+ * person with rights). Removes staff AND the POS roles (cashier/manager ride
+ * on staff), the approval PIN and its lockout state. Audited on the old store.
+ */
 async function removeStaff(userId) {
-  // Pull staff role, keep customer role, clear storeId
+  const before = await User.findById(userId).select('storeId roles').lean();
+
+  await StaffPermission.updateMany({ staffId: userId }, { $set: REVOKE_ALL_GRANTS });
+
   await User.findByIdAndUpdate(userId, {
-    $pull: { roles: Roles.STAFF },
-    $set: { storeId: null },
+    $pull: { roles: { $in: [Roles.STAFF, ...RoleGroups.POS_ROLES] } },
+    $set: { storeId: null, pinFailedCount: 0, pinLockedUntil: null, pinSetAttempts: 0, pinSetWindowStart: null },
+    $unset: { managerPinHash: 1 },
   });
+
+  if (before?.storeId) {
+    const removedRoles = (before.roles || []).filter((r) => r === Roles.STAFF || RoleGroups.POS_ROLES.includes(r));
+    try {
+      // Lazy: auditService → AuditEvent model; keeps this module light for its many importers.
+      await require('./auditService').record({
+        storeId: before.storeId,
+        action: AUDIT_ACTION.STAFF_REMOVED,
+        refType: 'User',
+        refId: userId,
+        data: { removedRoles },
+      });
+    } catch (err) {
+      // The removal itself has happened; a missing audit line must not undo or block it.
+      logger.error(`removeStaff audit failed: user=${userId} store=${before.storeId} ${err.message}`);
+    }
+  }
   return true;
 }
 

@@ -8,7 +8,8 @@
  * (incl. upsert), updateOne, updateMany, countDocuments, distinct. Filters:
  * equality, null (= missing or null), $in, $nin, $ne, $lt, $lte, $gt, $gte,
  * $exists, $type: 'string', $or; an array field matches when any element does
- * (like MongoDB, for e.g. `roles`). Updates: $set, $unset, $inc. Unique keys
+ * (like MongoDB, for e.g. `roles`). Updates: $set, $unset, $inc, $pull, $addToSet.
+ * Also findByIdAndUpdate. Unique keys
  * raise { code: 11000 } like MongoDB. (WP-07 added the extras.)
  *
  * Writes yield to the event loop first, then match + update in one synchronous
@@ -59,6 +60,17 @@ function applyUpdate(doc, update) {
     if (op === '$set') Object.assign(doc, fields);
     else if (op === '$unset') Object.keys(fields).forEach((k) => { delete doc[k]; });
     else if (op === '$inc') Object.entries(fields).forEach(([k, n]) => { doc[k] = (doc[k] || 0) + n; });
+    else if (op === '$addToSet') {
+      Object.entries(fields).forEach(([k, v]) => {
+        const arr = Array.isArray(doc[k]) ? doc[k] : [];
+        if (!arr.some((x) => same(x, v))) arr.push(v);
+        doc[k] = arr;
+      });
+    } else if (op === '$pull') {
+      Object.entries(fields).forEach(([k, cond]) => {
+        if (Array.isArray(doc[k])) doc[k] = doc[k].filter((x) => !matchValue(x, cond));
+      });
+    }
     else if (!op.startsWith('$')) doc[op] = fields;
     else throw new Error(`memoryModel: unsupported update ${op}`);
   }
@@ -172,6 +184,7 @@ function createModel({ name, unique = [], defaults = () => ({}) }) {
     applyUpdate(doc, update);
     return opts.new ? clone(doc) : before;
   });
+  Model.findByIdAndUpdate = jest.fn((id, update, opts) => Model.findOneAndUpdate({ _id: id }, update, opts));
   Model.updateOne = jest.fn(async (filter, update) => {
     await tick();
     const doc = rows.find((r) => matches(r, filter));

@@ -33,6 +33,9 @@ const userSchema = new mongoose.Schema({
   // (requestApproval carries no approver id: the PIN identifies the approver).
   pinFailedCount: { type: Number, default: 0 },
   pinLockedUntil: { type: Date, default: null },
+  // setManagerPin throttle (a refused PIN hints that a colleague uses it).
+  pinSetAttempts:    { type: Number, default: 0 },
+  pinSetWindowStart: { type: Date, default: null },
 });
 
 // Virtual: primary role for any code that still reads user.role
