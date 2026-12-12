@@ -1,5 +1,6 @@
 # CI for every pull request and every push to develop/main (WP-00).
-# Branch protection should require the "test", "docker" and "secret-scan" checks.
+# Branch protection should require the "test", "docker" and "secret-scan" checks;
+# "test-int" joins them after a few green runs on develop (C-012).
 name: CI
 
 on:
@@ -26,6 +27,21 @@ jobs:
           cache: npm
       - run: npm ci --no-audit --no-fund
       - run: npx jest --ci
+
+  # C-012: integration tests on an in-memory MongoDB replica set (jest.int.config.js):
+  # transactions, unique indexes, invoice series with no gap / no duplicate (WP-06).
+  # mongodb-memory-server downloads a mongod binary on each run; no secrets used.
+  test-int:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run test:int
 
   # Render builds production and UAT from this Dockerfile: fail the PR, not the deploy.
   docker:
