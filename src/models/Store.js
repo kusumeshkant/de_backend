@@ -8,9 +8,11 @@ const storeSchema = new mongoose.Schema({
   latitude: { type: Number },
   longitude: { type: Number },
   // GeoJSON location field — enables 2dsphere index for proper geo queries at scale.
-  // Populated from latitude/longitude on store create/update.
+  // Populated from latitude/longitude on store create/update. No default: a
+  // { type: 'Point' } without coordinates is refused by the 2dsphere index
+  // ("Can't extract geo keys"), so a store without a position has no location.
   location: {
-    type: { type: String, enum: ['Point'], default: 'Point' },
+    type: { type: String, enum: ['Point'] },
     coordinates: { type: [Number], default: undefined }, // [longitude, latitude]
   },
   // Physical context for mall/multi-store disambiguation
@@ -54,6 +56,18 @@ const storeSchema = new mongoose.Schema({
 // GSTIN must be valid (shape + check character) and agree with stateCode; a
 // store selling on the POS under a GST scheme must have one (02 §1.1).
 const { isValidGstin } = require('../utils/gstin');
+
+// location is stored only as a complete GeoJSON point.
+storeSchema.pre('validate', function normaliseLocation(next) {
+  const loc = this.location;
+  const coords = loc && Array.isArray(loc.coordinates) ? loc.coordinates : [];
+  if (coords.length === 2 && coords.every(Number.isFinite)) {
+    if (!loc.type) this.set('location.type', 'Point');
+  } else if (loc && (loc.type || coords.length)) {
+    this.set('location', undefined);
+  }
+  next();
+});
 
 storeSchema.pre('validate', function checkGstProfile(next) {
   if (this.gstin === '') this.gstin = undefined;
