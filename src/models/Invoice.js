@@ -10,6 +10,8 @@ const { Schema } = mongoose;
  * allows, so no service, resolver or script can change lines or totals:
  *
  *   $set   status: 'cancelled' (with cancel.*), pdfKey, syncedAt
+ *          a cancel only matches an invoice whose status is still 'issued'
+ *          (the hook adds that to the filter), so cancelling twice changes nothing
  *   $inc   printCount, lines.<i | $ | $[]>.returnedQty
  *
  * Deletes, replaces and save() of an existing document are refused.
@@ -60,7 +62,7 @@ const invoiceSchema = new Schema({
   cashierName: String,
   seller: {                                             // snapshot of the Store at issue (POS-INV-006)
     legalName: String, tradeName: String, gstin: String, stateCode: String, address: String,
-    gstScheme: String, aatoBand: String, invoiceFooter: String, returnPolicyDays: Number,
+    gstScheme: String, aatoBand: String, invoiceFooter: String, returnPolicyDays: Number, phone: String,
   },
   sellerProfileIncomplete: { type: Boolean, default: false }, // GSTIN / legal name / state missing at issue
   customer: {
@@ -121,6 +123,7 @@ function assertAllowedInvoiceUpdate(update) {
   if (!update || typeof update !== 'object' || Array.isArray(update)) {
     throw new InvoiceImmutableError('invoice: pipeline / replacement updates are refused');
   }
+  let cancels = false;
   for (const [op, fields] of Object.entries(update)) {
     if (!op.startsWith('$')) throw new InvoiceImmutableError(`invoice: field ${op} cannot be changed`);
     const keys = Object.keys(fields || {});
@@ -128,7 +131,10 @@ function assertAllowedInvoiceUpdate(update) {
       for (const k of keys) {
         if (!SET_ALLOWED.some((re) => re.test(k))) throw new InvoiceImmutableError(`invoice: ${k} cannot be changed`);
         if (k === 'status' && fields[k] !== 'cancelled') throw new InvoiceImmutableError('invoice: status can only become cancelled');
+        if (k === 'status' || k === 'cancel' || k.startsWith('cancel.')) cancels = true;
       }
+      // cancel.* is written only by the cancel itself, never on its own.
+      if (cancels && fields.status !== 'cancelled') throw new InvoiceImmutableError('invoice: cancel details are set only together with status cancelled');
     } else if (op === '$inc') {
       for (const k of keys) {
         if (!INC_ALLOWED.some((re) => re.test(k))) throw new InvoiceImmutableError(`invoice: ${k} cannot be changed`);
@@ -140,12 +146,21 @@ function assertAllowedInvoiceUpdate(update) {
       throw new InvoiceImmutableError(`invoice: ${op} is refused`);
     }
   }
+  return { cancels };
 }
 
 function guardUpdate(next) {
   try {
     if (this.getOptions().upsert) throw new InvoiceImmutableError('invoice: upsert is refused (issue through invoiceService)');
-    assertAllowedInvoiceUpdate(this.getUpdate());
+    const { cancels } = assertAllowedInvoiceUpdate(this.getUpdate());
+    if (cancels) {
+      // Only an ISSUED invoice can be cancelled. Putting the condition in the
+      // filter makes the check and the write one atomic step: a second (or a
+      // concurrent) cancel matches nothing (matchedCount 0 / null returned).
+      const asked = this.getFilter().status;
+      if (asked !== undefined && asked !== 'issued') throw new InvoiceImmutableError('invoice: only an issued invoice can be cancelled');
+      this.where({ status: 'issued' });
+    }
     next();
   } catch (err) {
     next(err);

@@ -37,6 +37,7 @@ const storeSchema = new mongoose.Schema({
   addressLines: { type: [String], default: undefined },
   city:         { type: String, trim: true },
   pincode:      { type: String, trim: true, match: [/^\d{6}$/, 'pincode must be 6 digits'] },
+  phone:        { type: String, trim: true, match: [/^\+?[0-9][0-9 -]{5,18}[0-9]$/, 'phone must be 7-20 digits, spaces or dashes, optional leading +'] }, // optional, printed on invoices
   invoiceFooter:{ type: String, maxlength: 300 },
   returnPolicyDays: { type: Number, default: 7, min: 0 },
   pos: {
@@ -57,6 +58,7 @@ const { isValidGstin } = require('../utils/gstin');
 
 storeSchema.pre('validate', function checkGstProfile(next) {
   if (this.gstin === '') this.gstin = undefined;
+  if (this.phone === '') this.phone = undefined;
   if (this.gstin) {
     if (!isValidGstin(this.gstin)) return next(new Error('GSTIN is not valid'));
     const fromGstin = this.gstin.slice(0, 2);

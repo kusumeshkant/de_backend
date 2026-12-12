@@ -39,7 +39,7 @@ beforeEach(async () => {
   jest.restoreAllMocks();
   await clear(MODELS);
   store = await Store.create({
-    ...AT, name: 'Style Studio', legalName: 'Style Studio LLP', gstin: GSTIN, addressLines: ['12 MG Road'], city: 'Pune', pincode: '411001',
+    ...AT, name: 'Style Studio', legalName: 'Style Studio LLP', gstin: GSTIN, addressLines: ['12 MG Road'], city: 'Pune', pincode: '411001', phone: '020-4000 1234',
   });
 });
 
@@ -87,7 +87,7 @@ describe('issueForOrder', () => {
       number: `WI/${FY}/000001`, docType: 'INV', channel: 'scan_go', status: 'issued', clientId: `scan_go:${order._id}`,
       sellerProfileIncomplete: false, placeOfSupplyStateCode: '27',
     }));
-    expect(invoice.seller).toEqual(expect.objectContaining({ legalName: 'Style Studio LLP', gstin: GSTIN, stateCode: '27', address: '12 MG Road, Pune 411001', returnPolicyDays: 7 }));
+    expect(invoice.seller).toEqual(expect.objectContaining({ legalName: 'Style Studio LLP', gstin: GSTIN, stateCode: '27', address: '12 MG Road, Pune 411001', returnPolicyDays: 7, phone: '020-4000 1234' }));
     expect(invoice.lines[0]).toEqual(expect.objectContaining({ lineNo: 1, qty: 1, unitPricePaise: 99900, lineTotalPaise: 99900, taxablePaise: 95143, cgstPaise: 2378, sgstPaise: 2379, hsn: '6205' }));
     expect(invoice.totals).toEqual(expect.objectContaining({ grandTotalPaise: 99900, paidPaise: 99900, taxPaise: 4757 }));
 
@@ -164,6 +164,31 @@ describe('issueForOrder', () => {
     expect(invoice.seller.tradeName).toBe('Bare Store');
   });
 
+  it('a store phone is optional; a malformed one is refused', async () => {
+    const plain = await Store.create({ ...AT, name: 'No Phone', legalName: 'L', gstin: GSTIN });
+    const order = await makeOrder({ storeId: plain._id });
+    expect((await invoiceService.issueForOrder(order._id)).invoice.seller.phone).toBeNull();
+    await expect(Store.create({ ...AT, name: 'Bad', phone: 'call me' })).rejects.toThrow(/phone/);
+    expect((await Store.create({ ...AT, name: 'Empty', phone: '' })).phone).toBeUndefined();
+  });
+
+  it('customer budget: gives up within seconds while the counter is held; the background path issues it after', async () => {
+    const order = await makeOrder();
+    await DocumentSeries.create({ storeId: store._id, deviceId: null, docType: 'INV', fy: FY, prefix: 'W', next: 0 });
+    const holder = await mongoose.startSession();
+    holder.startTransaction();
+    await DocumentSeries.updateOne({ storeId: store._id }, { $inc: { next: 1 } }, { session: holder }); // lock the counter
+    const t0 = Date.now();
+    expect(await invoiceService.ensureInvoiceForOrder(order._id, { maxMs: 400 })).toBeNull();
+    expect(Date.now() - t0).toBeLessThan(5_000);
+    expect(await Invoice.countDocuments({})).toBe(0);
+    await holder.abortTransaction();
+    await holder.endSession();
+    const inv = await invoiceService.ensureInvoiceForOrder(order._id);
+    expect(inv.number).toBe(`WI/${FY}/000001`);
+    expect(invoiceService.INVOICE_RETRY_MS).toEqual({ customer: 8000, background: 60000 });
+  });
+
   it('ensureInvoiceForOrder never throws', async () => {
     expect(await invoiceService.ensureInvoiceForOrder(new mongoose.Types.ObjectId())).toBeNull();
   });
@@ -206,6 +231,24 @@ describe('an issued invoice has no update path (POS-INV-007)', () => {
     expect(after.number).toBe(inv.number);
     expect(after.totals).toEqual(inv.totals);
     expect(after.lines.map((l) => l.lineTotalPaise)).toEqual(inv.lines.map((l) => l.lineTotalPaise));
+  });
+
+  it('only an ISSUED invoice can be cancelled: a second cancel changes nothing', async () => {
+    const first = await Invoice.updateOne({ _id: inv._id }, { $set: { status: 'cancelled', 'cancel.at': new Date('2026-12-13T05:00:00Z'), 'cancel.reason': 'first' } });
+    expect(first.modifiedCount).toBe(1);
+    const again = await Invoice.updateOne({ _id: inv._id }, { $set: { status: 'cancelled', 'cancel.reason': 'second' } });
+    expect(again.matchedCount).toBe(0);
+    expect(await Invoice.findOneAndUpdate({ _id: inv._id }, { $set: { status: 'cancelled' } })).toBeNull();
+    await expect(Invoice.updateOne({ _id: inv._id, status: 'cancelled' }, { $set: { status: 'cancelled' } })).rejects.toThrow(/only an issued invoice/);
+    const after = await Invoice.findById(inv._id).lean();
+    expect(after.cancel.reason).toBe('first');
+  });
+
+  it('10 concurrent cancels: exactly one takes effect', async () => {
+    const res = await Promise.all(Array.from({ length: 10 }, (_, i) => Invoice.updateOne(
+      { _id: inv._id }, { $set: { status: 'cancelled', 'cancel.reason': `r${i}` } },
+    )));
+    expect(res.reduce((n, r) => n + r.modifiedCount, 0)).toBe(1);
   });
 
   it('allows only the spec\'s changes: cancel once, print count, returned qty, pdfKey', async () => {
