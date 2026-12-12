@@ -84,6 +84,8 @@ describe('invoice update rules (POS-INV-007)', () => {
   ];
   const bad = [
     { $set: { status: 'issued' } },
+    { $set: { 'cancel.reason': 'rewrite the reason later' } },
+    { $set: { cancel: null } },
     { $set: { 'totals.grandTotalPaise': 1 } },
     { $set: { lines: [] } },
     { $set: { 'lines.0.qty': 9 } },
@@ -100,6 +102,10 @@ describe('invoice update rules (POS-INV-007)', () => {
   it.each(ok.map((u) => [JSON.stringify(u), u]))('allows %s', (_s, u) => {
     expect(() => Invoice.assertAllowedInvoiceUpdate(u)).not.toThrow();
   });
+  it('reports whether the update is a cancel', () => {
+    expect(Invoice.assertAllowedInvoiceUpdate({ $set: { status: 'cancelled' } })).toEqual({ cancels: true });
+    expect(Invoice.assertAllowedInvoiceUpdate({ $inc: { printCount: 1 } })).toEqual({ cancels: false });
+  });
   it.each(bad.map((u) => [JSON.stringify(u), u]))('refuses %s', (_s, u) => {
     expect(() => Invoice.assertAllowedInvoiceUpdate(u)).toThrow(Invoice.InvoiceImmutableError);
   });
@@ -108,7 +114,7 @@ describe('invoice update rules (POS-INV-007)', () => {
 describe('scan-and-go invoice mapping', () => {
   const store = {
     name: 'Style Studio', legalName: 'Style Studio LLP', gstin: '27aapfu0939f1zv', addressLines: ['12 MG Road'], city: 'Pune', pincode: '411001',
-    gstScheme: 'regular', aatoBand: 'le5cr', invoiceFooter: 'Thank you', returnPolicyDays: 14,
+    gstScheme: 'regular', aatoBand: 'le5cr', invoiceFooter: 'Thank you', returnPolicyDays: 14, phone: '+91 20 4000 1234',
   };
   const order = {
     _id: 'o1', storeId: 's1', razorpayPaymentId: 'pay_1',
@@ -135,7 +141,7 @@ describe('scan-and-go invoice mapping', () => {
     expect(doc.seller).toEqual({
       legalName: 'Style Studio LLP', tradeName: 'Style Studio', gstin: '27AAPFU0939F1ZV', stateCode: '27',
       address: '12 MG Road, Pune 411001', gstScheme: 'regular', aatoBand: 'le5cr', invoiceFooter: 'Thank you',
-      returnPolicyDays: 14,
+      returnPolicyDays: 14, phone: '+91 20 4000 1234',
     });
     expect(doc.lines[0]).toEqual(expect.objectContaining({
       lineNo: 1, qty: 1, mrpPaise: 129900, unitPricePaise: 99900, billDiscountSharePaise: 100, lineDiscountPaise: 0,

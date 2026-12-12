@@ -50,6 +50,7 @@ function sellerSnapshot(store) {
     aatoBand: s.aatoBand || 'le5cr',
     invoiceFooter: s.invoiceFooter || null,
     returnPolicyDays: Number.isInteger(s.returnPolicyDays) ? s.returnPolicyDays : null,
+    phone: s.phone || null,
   };
   const incomplete = seller.gstScheme === 'unregistered'
     ? !seller.legalName
@@ -191,12 +192,20 @@ async function issueForOrder(orderId, { now = new Date(), txOptions } = {}) {
 }
 
 /**
+ * How long a caller keeps retrying a contended series counter. A customer
+ * waiting on the payment screen gets a short budget: if it runs out, the order
+ * still succeeds without its number and the webhook / reconcile path (which
+ * nobody waits on) issues it with the long budget.
+ */
+const INVOICE_RETRY_MS = Object.freeze({ customer: 8_000, background: 60_000 });
+
+/**
  * issueForOrder for callers that must not fail because of the invoice (the
  * customer has paid and has an order): logs and returns null on error. A
  * missed invoice is issued by the next caller for the same order (webhook,
  * client retry, reconcile job).
  */
-async function ensureInvoiceForOrder(orderId) {
+async function ensureInvoiceForOrder(orderId, { maxMs = INVOICE_RETRY_MS.background } = {}) {
   // No database connection (unit tests with mocked models, or a dropped
   // connection): nothing can be issued now; the next caller will.
   if (mongoose.connection.readyState !== 1) {
@@ -204,7 +213,7 @@ async function ensureInvoiceForOrder(orderId) {
     return null;
   }
   try {
-    const res = await issueForOrder(orderId);
+    const res = await issueForOrder(orderId, { txOptions: { maxMs } });
     if (res.skipped) logger.info(`[invoice] order ${orderId}: no invoice (${res.skipped})`);
     return res.invoice;
   } catch (err) {
@@ -214,6 +223,7 @@ async function ensureInvoiceForOrder(orderId) {
 }
 
 module.exports = {
+  INVOICE_RETRY_MS,
   InvoiceError,
   sellerSnapshot,
   buildScanGoInvoice,
