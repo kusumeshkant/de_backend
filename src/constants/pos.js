@@ -87,6 +87,8 @@ const AUDIT_ACTION = Object.freeze({
   STAFF_REMOVED:        'staff.removed',
   PERMISSION_CHANGE:    'permission.change',
   ROLE_CHANGE:          'role.change',
+  // WP-06
+  INVOICE_ISSUED:       'invoice.issued',
 });
 
 module.exports = {
