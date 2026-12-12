@@ -60,7 +60,7 @@ const invoiceSchema = new Schema({
   cashierName: String,
   seller: {                                             // snapshot of the Store at issue (POS-INV-006)
     legalName: String, tradeName: String, gstin: String, stateCode: String, address: String,
-    gstScheme: String, aatoBand: String, invoiceFooter: String,
+    gstScheme: String, aatoBand: String, invoiceFooter: String, returnPolicyDays: Number,
   },
   sellerProfileIncomplete: { type: Boolean, default: false }, // GSTIN / legal name / state missing at issue
   customer: {

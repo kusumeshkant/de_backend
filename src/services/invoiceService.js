@@ -49,6 +49,7 @@ function sellerSnapshot(store) {
     gstScheme: s.gstScheme || 'regular',
     aatoBand: s.aatoBand || 'le5cr',
     invoiceFooter: s.invoiceFooter || null,
+    returnPolicyDays: Number.isInteger(s.returnPolicyDays) ? s.returnPolicyDays : null,
   };
   const incomplete = seller.gstScheme === 'unregistered'
     ? !seller.legalName

@@ -87,7 +87,7 @@ describe('issueForOrder', () => {
       number: `WI/${FY}/000001`, docType: 'INV', channel: 'scan_go', status: 'issued', clientId: `scan_go:${order._id}`,
       sellerProfileIncomplete: false, placeOfSupplyStateCode: '27',
     }));
-    expect(invoice.seller).toEqual(expect.objectContaining({ legalName: 'Style Studio LLP', gstin: GSTIN, stateCode: '27', address: '12 MG Road, Pune 411001' }));
+    expect(invoice.seller).toEqual(expect.objectContaining({ legalName: 'Style Studio LLP', gstin: GSTIN, stateCode: '27', address: '12 MG Road, Pune 411001', returnPolicyDays: 7 }));
     expect(invoice.lines[0]).toEqual(expect.objectContaining({ lineNo: 1, qty: 1, unitPricePaise: 99900, lineTotalPaise: 99900, taxablePaise: 95143, cgstPaise: 2378, sgstPaise: 2379, hsn: '6205' }));
     expect(invoice.totals).toEqual(expect.objectContaining({ grandTotalPaise: 99900, paidPaise: 99900, taxPaise: 4757 }));
 

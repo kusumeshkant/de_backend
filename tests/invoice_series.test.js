@@ -108,7 +108,7 @@ describe('invoice update rules (POS-INV-007)', () => {
 describe('scan-and-go invoice mapping', () => {
   const store = {
     name: 'Style Studio', legalName: 'Style Studio LLP', gstin: '27aapfu0939f1zv', addressLines: ['12 MG Road'], city: 'Pune', pincode: '411001',
-    gstScheme: 'regular', aatoBand: 'le5cr', invoiceFooter: 'Thank you',
+    gstScheme: 'regular', aatoBand: 'le5cr', invoiceFooter: 'Thank you', returnPolicyDays: 14,
   };
   const order = {
     _id: 'o1', storeId: 's1', razorpayPaymentId: 'pay_1',
@@ -135,6 +135,7 @@ describe('scan-and-go invoice mapping', () => {
     expect(doc.seller).toEqual({
       legalName: 'Style Studio LLP', tradeName: 'Style Studio', gstin: '27AAPFU0939F1ZV', stateCode: '27',
       address: '12 MG Road, Pune 411001', gstScheme: 'regular', aatoBand: 'le5cr', invoiceFooter: 'Thank you',
+      returnPolicyDays: 14,
     });
     expect(doc.lines[0]).toEqual(expect.objectContaining({
       lineNo: 1, qty: 1, mrpPaise: 129900, unitPricePaise: 99900, billDiscountSharePaise: 100, lineDiscountPaise: 0,
