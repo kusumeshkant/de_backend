@@ -9,6 +9,7 @@ const { GraphQLError } = require('graphql');
 const { sendNewOrderToStaff } = require('./notificationService');
 const { newExitCode } = require('./exitService');
 const logger = require('../utils/logger');
+const { ensureInvoiceForOrder } = require('./invoiceService');
 
 // Revenue = money taken and kept: paid and not cancelled, whether or not the
 // customer has exited yet (decision 2, Task 6). Orders written before
@@ -79,7 +80,10 @@ async function createOrder({ userId, razorpayOrderId, razorpayPaymentId, razorpa
   if (!pending) {
     // Retry of a payment that already became an order: return that order.
     const existing = await findOrderForPayment(razorpayOrderId, userId);
-    if (existing) return existing;
+    if (existing) {
+      await _attachInvoice(existing);
+      return existing;
+    }
 
     const other = await PendingPayment.findOne({ razorpayOrderId }).select('userId status');
     if (other && other.userId.toString() !== userId.toString()) {
@@ -94,6 +98,20 @@ async function createOrder({ userId, razorpayOrderId, razorpayPaymentId, razorpa
 
   const { order } = await _buildOrderFromPending(pending, { userId, razorpayOrderId, razorpayPaymentId, razorpaySignature });
   return order;
+}
+
+/**
+ * Issues the order's invoice if it has none yet (WP-06) and sets invoiceId /
+ * invoiceNumber on the in-memory order for the response. Never throws: the
+ * customer has paid; a missed invoice is issued by the next caller.
+ */
+async function _attachInvoice(order) {
+  if (!order || order.invoiceId || !order.taxQuote) return;
+  const invoice = await ensureInvoiceForOrder(order._id);
+  if (invoice) {
+    order.invoiceId = invoice._id;
+    order.invoiceNumber = invoice.number;
+  }
 }
 
 /**
@@ -170,6 +188,9 @@ async function _buildOrderFromPending(pending, { userId, razorpayOrderId, razorp
     }
   }
 
+  // Invoice (WP-06, 05 §2.3): its own transaction, idempotent on the order.
+  await _attachInvoice(order);
+
   // Attach storeName for immediate response
   const store = await Store.findById(storeId);
   order._storeName = store?.name ?? null;
@@ -202,7 +223,10 @@ async function _buildOrderFromPending(pending, { userId, razorpayOrderId, razorp
  */
 async function createOrderFromCapturedPayment({ razorpayOrderId, razorpayPaymentId, amountPaise = null, now = new Date() }) {
   const existing = await Order.findOne({ razorpayOrderId });
-  if (existing) return { outcome: 'order_exists', order: existing };
+  if (existing) {
+    await _attachInvoice(existing); // heals an order whose invoice was missed
+    return { outcome: 'order_exists', order: existing };
+  }
 
   const record = await PendingPayment.findOne({ razorpayOrderId });
   // Not a scan-and-go payment (e.g. a subscription), or the record is gone.

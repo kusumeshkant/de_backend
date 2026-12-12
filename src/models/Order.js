@@ -64,6 +64,10 @@ const orderSchema = new mongoose.Schema({
   // the shelf price paid, tax is split out of it and total = grandTotal − tax.
   total: { type: Number, required: true },
   tax: { type: Number, required: true },
+  // 02 §1.5 (WP-06): every scan-and-go order gets an Invoice (series W…).
+  channel: { type: String, enum: ['scan_go'], default: 'scan_go' },
+  invoiceId: { type: mongoose.Schema.Types.ObjectId, ref: 'Invoice', default: null },
+  invoiceNumber: { type: String, default: null },
   // GST engine output the order was priced with (WP-04): version, docType,
   // totals (paise), taxSummary, warnings. Null on orders before WP-04.
   taxQuote: { type: Object, default: null },
